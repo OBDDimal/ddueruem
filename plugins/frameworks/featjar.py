@@ -217,6 +217,15 @@ class FeatJar(Installable, Executable):
 
         return cnf2
 
+    @classmethod
+    def uvl2cnf(cls, file_in, file_out = None):
+
+        with NamedTemporaryFile(suffix = ".dimacs") as fp:
+            file_out = file_out if file_out is not None else fp.name
+            call = via_subprocess(f'java -jar {EXE_PATH} convert-model --input {file_in} --input-format uvl --output {file_out} --output-format dimacs --overwrite', rc = None)
+        
+        return call
+
     # ------------------------------------------------------------------------------------------- #
     # Installable #
     # -----------------------------------------------------------------------------
