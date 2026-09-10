@@ -89,15 +89,6 @@ class OxiDD(BDD_Compiler, Installable, Executable):
 
     @classmethod
     def extract_meta(cls, call, file_out):
-        SCALE = {
-            "ns": 1e-9,
-            "us": 1e-6,
-            "ms": 1e-3,
-            "s": 1,
-            "m": 60,
-            "h": 3600,
-        }
-
         m = re.search(r"\s+nodes:\s+(?P<size>\d+)", call.stdout)
 
         size = int(m["size"]) - 1 if m else None
@@ -107,17 +98,11 @@ class OxiDD(BDD_Compiler, Installable, Executable):
         m_export = re.search(
             r"exported decision diagram \([^)]+\) in (?P<time>\d+\.\d+)\s+s", call.stdout
         )
+        
         time_export = (
             float(m_export["time"]) if m_export else None
         )
 
-        # m3 = re.search(r"DD building done within (?P<time>\d+\.\d+)\s+s", call.stdout)
-        # m4 = re.search(r"garbage collection took (?P<time>\d+\.\d+)\s+s", call.stdout)
-
-        # if m1 and m2 and m3 and m4:
-        #     time_kc = float(m1["time"]) * SCALE[m1["unit"]] + float(m2["time"]) * SCALE[m2["unit"]] + float(m3["time"]) * SCALE[m3["unit"]] + float(m4["time"]) * SCALE[m4["unit"]]
-        # else:
-        # cli.warn("oxidd output could not be parsed, falling back to wall time")
         # times reported by oxidd stdout are not accurate!
         time_kc = call.times["time"]
 
