@@ -1,11 +1,12 @@
 import shutil
 import glob
-from os import chmod, makedirs, path
+from os import makedirs, path
 
 import config as CONFIG
 from util.plugins import ArchiveDependency, Executable, Install, Installable, LibraryDependency
 from util.runner import via_subprocess
 
+from tempfile import NamedTemporaryFile
 
 STUB = "uvl2dimacs"
 URL = "https://github.com/rheradio/uvl2dimacs/archive/refs/tags/v.1.0.2.zip"
@@ -24,6 +25,16 @@ class UVL2DIMACS(Installable, Executable):
             rc = None
         )
 
+    @classmethod
+    def uvl2dimacs(cls, file_in, file_out = None, use_tseitin = False, simplify = False):
+
+        with NamedTemporaryFile(suffix = ".dimacs") as fp:
+
+            file_out = file_out if file_out is not None else fp.name
+            call = via_subprocess(f'{EXE_PATH} {"-t" if use_tseitin else "-s"} {"-b" if simplify else ""} {file_in} {file_out}', rc = None)
+
+        return call
+        
 
     @classmethod
     def build(cls):

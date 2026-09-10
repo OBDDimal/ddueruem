@@ -218,7 +218,7 @@ class FeatJar(Installable, Executable):
         return cnf2
 
     @classmethod
-    def uvl2cnf(cls, file_in, file_out = None):
+    def uvl2dimacs(cls, file_in, file_out = None):
 
         with NamedTemporaryFile(suffix = ".dimacs") as fp:
             file_out = file_out if file_out is not None else fp.name

@@ -313,7 +313,7 @@ class HttpDependency(Dependency):
 
 class ArchiveDependency(Dependency):
 
-    def __init__(self, archive, url, md5, *args, **kwargs):
+    def __init__(self, archive, url, md5 = None, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.target = path.join(CONFIG.CACHE_DIR, self.target)
         self.archive = path.join(CONFIG.CACHE_DIR, archive)
@@ -332,7 +332,7 @@ class ArchiveDependency(Dependency):
             return True
 
         if not path.exists(self.archive) or (
-            self.md5 and self.md5 != hash_file(self.archive)
+            self.md5 is not None and self.md5 != hash_file(self.archive)
         ):
 
             if path.exists(self.archive):
