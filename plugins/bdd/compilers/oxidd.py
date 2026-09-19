@@ -30,6 +30,10 @@ class OxiDD(BDD_Compiler, Installable, Executable):
         pass
 
     @classmethod
+    def supports_balanced_construction(cls):
+        return True
+
+    @classmethod
     @command(
         desc="CLI tool to build BDDs with OxiDD",
         descs={
@@ -106,7 +110,7 @@ class OxiDD(BDD_Compiler, Installable, Executable):
         # times reported by oxidd stdout are not accurate!
         time_kc = call.times["time"]
 
-        return time_pre, time_kc, time_export, size
+        return dict(time_pre=time_pre, time_kc=time_kc, time_export=time_export, size=size)
 
     @classmethod
     def build(cls):

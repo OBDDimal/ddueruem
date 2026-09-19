@@ -96,3 +96,7 @@ def warn(text):
 
 def check():
     return Style("\N{HEAVY CHECK MARK}", color="green")
+
+
+def timeout():
+    return Style("\N{STOPWATCH}", color="yellow")

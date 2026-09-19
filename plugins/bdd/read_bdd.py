@@ -1,7 +1,8 @@
-import random
 import re
 from collections import deque
 from os import path
+
+import config as CONFIG
 
 # Precompiled once at import time - re.match(pattern_string, line) re-hits
 # re's internal compiled-pattern cache (a dict lookup keyed by the whole
@@ -202,6 +203,285 @@ class ReadBDD:
 
         self.nodes = new_nodes
         self.roots = new_roots
+
+    def to_dddmp(self, filename, roots=None):
+        """Writes this BDD out as a DDDMP-2.0 file, the same format
+        from_dddmp reads - so a BDD reconstructed here (e.g. via
+        undo_atomic_sets) can be handed back to a real BDD library.
+
+        dddmp requires node ids to be dense, ascending and child-before-
+        parent. self.nodes' own ids don't generally satisfy that: e.g.
+        undo_atomic_sets relabels existing nodes in place (to keep their id
+        stable for any not-yet-processed parent still referencing it) while
+        giving their newly spliced-in children fresh, *higher* ids. So
+        nodes are renumbered here via a post-order walk from roots (also
+        conveniently dropping anything unreachable), rather than reusing
+        self.nodes' own ids directly.
+        """
+
+        if roots is None:
+            roots = self.roots
+
+        var2index = self.var2index
+
+        # dddmp requires .ids ascending by variable id (see BuDDy's
+        # format_dddmp for how a third-party reader, oxidd-cli, enforces
+        # this); .permids gives each of those ids' level, in that same
+        # order. dddmp's own .ids are 0-based (from_dddmp adds 1 back when
+        # building self.order - see "ids[i] + 1" there), while self.order
+        # holds ddueruem's usual 1-based ids, so that offset has to be
+        # undone here.
+        support_vars_by_id = sorted(self.order)
+        dimacs_ids = [v - 1 for v in support_vars_by_id]
+        suppl_permids = [var2index[v] for v in support_vars_by_id]
+
+        id_map = {0: 1, 1: 2}
+        lines = []
+
+        stack = list(roots)
+        while stack:
+            node_id = stack.pop()
+
+            if node_id in id_map:
+                continue
+
+            _, var, high_id, low_id = self.nodes[node_id]
+
+            if high_id not in id_map or low_id not in id_map:
+                stack.append(node_id)
+
+                if high_id not in id_map:
+                    stack.append(high_id)
+
+                if low_id not in id_map:
+                    stack.append(low_id)
+
+                continue
+
+            new_id = len(id_map) + 1
+            id_map[node_id] = new_id
+            lines.append((new_id, var2index[var], id_map[high_id], id_map[low_id]))
+
+        root_ids = [id_map[root] for root in roots]
+
+        with open(filename, "w") as fp:
+            fp.write(".ver DDDMP-2.0\n")
+            fp.write(".mode A\n")
+            fp.write(".varinfo 1\n")
+            fp.write(f".nnodes {len(id_map)}\n")
+            fp.write(f".nvars {self.nvars}\n")
+            fp.write(f".nsuppvars {len(dimacs_ids)}\n")
+            fp.write(".ids " + " ".join(str(x) for x in dimacs_ids) + "\n")
+            fp.write(".permids " + " ".join(str(x) for x in suppl_permids) + "\n")
+            fp.write(f".nroots {len(root_ids)}\n")
+            fp.write(".rootids " + " ".join(str(x) for x in root_ids) + "\n")
+            fp.write(".nodes\n")
+            fp.write("1 T 0 0 0\n")
+            fp.write("2 T 1 0 0\n")
+
+            for new_id, level, high_id, low_id in lines:
+                fp.write(f"{new_id} {level} {level} {high_id} {low_id}\n")
+
+            fp.write(".end\n")
+
+    def undo_atomic_sets(self, old2new):
+        """Reintroduces the variables eliminated by
+        preprocessing.simplify_atomic_sets directly into this parsed BDD's
+        node/order representation - no BDD manager needed.
+
+        `old2new` is the mapping simplify_atomic_sets returned: original
+        variable id -> signed reduced ("new") variable id, same magnitude
+        for every member of one atomic set, sign encoding whether that
+        member agrees (+) or disagrees (-) in polarity with the set's
+        representative.
+
+        Every eliminated variable is functionally determined by its atomic
+        set's representative, so reintroducing a whole set never branches
+        independently: it's spliced in as a small chain of nodes (linear in
+        the set's size, not exponential) enforcing that its members agree.
+        That splicing has to happen on every edge that a multi-member
+        group's level could affect - not just nodes explicitly deciding on
+        it, but also any edge that *skips* straight past its level (which a
+        reduced BDD does for any variable that doesn't matter to that
+        particular path) - since such an edge implicitly means "free" for
+        whatever it skips, and a multi-member group's members are never
+        actually free, only jointly consistent. See route().
+        """
+
+        groups = {}
+        for original_id, signed_new_id in old2new.items():
+            new_id = abs(signed_new_id)
+            sign = 1 if signed_new_id > 0 else -1
+            groups.setdefault(new_id, []).append((original_id, sign))
+
+        old_order = self.order
+        old_var2index = self.var2index
+        old_nodes = list(self.nodes)  # snapshot: routing must see pre-undo edges only
+
+        def child_pos(var):
+            return len(old_order) if var == 0 else old_var2index[var]
+
+        route_memo = {}
+
+        def route(pos_start, pos_end, target):
+            """Returns a node id for `target`, gating every multi-member
+            group whose variable lies in old_order[pos_start:pos_end] (the
+            range an edge from pos_start-1 to pos_end's node skips over),
+            deepest group first, each wrapping the one before it.
+
+            Memoized per position: many edges across the graph skip the
+            exact same range (or a sub-range of one) down to the exact same
+            target, and without caching, each would rebuild its own copy of
+            that gate chain - turning what should be a DAG back into a
+            tree. Iterative rather than recursive for the same reason as
+            _atomic_chain: nothing bounds how many multi-member groups one
+            skip can span.
+            """
+
+            final_key = (pos_start, pos_end, target)
+            cached = route_memo.get(final_key)
+
+            if cached is not None:
+                return cached
+
+            multi_positions = [
+                pos for pos in range(pos_start, pos_end) if len(groups[old_order[pos]]) > 1
+            ]
+
+            result = target
+
+            for pos in reversed(multi_positions):
+                key = (pos, pos_end, target)
+                cached = route_memo.get(key)
+
+                if cached is not None:
+                    result = cached
+                else:
+                    group = groups[old_order[pos]]
+                    result = self._splice_atomic_set(None, group, result, result)
+                    route_memo[key] = result
+
+            route_memo[final_key] = result
+            return result
+
+        for node_id, var, high_id, low_id in old_nodes:
+            if var == 0:
+                continue
+
+            group = groups[var]
+            pos = old_var2index[var]
+
+            _, high_var, _, _ = old_nodes[high_id]
+            _, low_var, _, _ = old_nodes[low_id]
+
+            routed_high = route(pos + 1, child_pos(high_var), high_id)
+            routed_low = route(pos + 1, child_pos(low_var), low_id)
+
+            if len(group) == 1:
+                v, sign = group[0]
+                if sign > 0:
+                    self.nodes[node_id] = (node_id, v, routed_high, routed_low)
+                else:
+                    self.nodes[node_id] = (node_id, v, routed_low, routed_high)
+            else:
+                self._splice_atomic_set(node_id, group, routed_high, routed_low)
+
+        for i, root in enumerate(self.roots):
+            _, root_var, _, _ = old_nodes[root]
+            self.roots[i] = route(0, child_pos(root_var), root)
+
+        new_order = []
+        for var in old_order:
+            new_order.extend(v for v, _ in groups[var])
+
+        # A multi-member group whose variable never appears as a node at
+        # all - unlike one merely skipped along some paths - has no
+        # position in old_order for route() to ever find, so it needs one
+        # more explicit pass: gated on top of every (already-routed) root,
+        # ahead of everything else, same as route() gates one found at
+        # position 0. A singleton needs none of this: it was already free
+        # before undo, and stays exactly as free after being renamed.
+        missing_groups = [
+            group
+            for var, group in groups.items()
+            if var not in old_order and len(group) > 1
+        ]
+
+        gated_order = []
+        for group in missing_groups:
+            gated_order.extend(v for v, _ in group)
+
+        # Each wrap must nest *inside* the previous one to match gated_order
+        # (first-listed = shallowest): applying them in listed order would
+        # instead wrap the already-wrapped root again and again, making the
+        # *last*-listed group structurally outermost - the opposite of what
+        # its (shallow, early) position in gated_order claims. Applying
+        # them back-to-front fixes that: the last group in the list wraps
+        # the real root first, then each earlier group wraps that result,
+        # so the first-listed group ends up outermost, matching position 0.
+        for group in reversed(missing_groups):
+            for i, root in enumerate(self.roots):
+                self.roots[i] = self._splice_atomic_set(None, group, root, root)
+
+        self.order = gated_order + new_order
+        self.nvars = len(old2new)
+        self._var2index = None
+        self._var2nodes = None
+        self.counts = None
+
+    def _splice_atomic_set(self, node_id, group, high_target, low_target):
+        """Expands one decision on a reduced (atomic-set) variable into a
+        chain over group's original members, given the two continuation
+        targets the reduced variable's high/low branches used to lead to.
+
+        If node_id is given, that existing node is relabeled in place (so
+        edges from its parents remain valid); otherwise a fresh node is
+        created and its id returned.
+        """
+
+        v1, s1 = group[0]
+        rest = group[1:]
+
+        if s1 > 0:
+            high_branch = self._atomic_chain(rest, True, high_target)
+            low_branch = self._atomic_chain(rest, False, low_target)
+        else:
+            high_branch = self._atomic_chain(rest, False, low_target)
+            low_branch = self._atomic_chain(rest, True, high_target)
+
+        if node_id is not None:
+            self.nodes[node_id] = (node_id, v1, high_branch, low_branch)
+            return node_id
+
+        return self._new_node(v1, high_branch, low_branch)
+
+    def _atomic_chain(self, members, world_is_high, target):
+        """Builds, tail-first, a chain enforcing that each variable in
+        members takes the one value consistent with world_is_high (any
+        other value is impossible given the atomic set, hence False);
+        the last member's consistent branch leads to target.
+
+        Iterative rather than recursive: atomic sets aren't bounded in size
+        (automotive01 already has one with 195 members) and a call per
+        member would risk RecursionError on a large enough one - this also
+        avoids the O(n^2) cost of re-slicing members on every call.
+        """
+
+        next_id = target
+
+        # id 0 is the canonical False terminal (self.nodes[0] == (0, 0, 0, 0))
+        for v, s in reversed(members):
+            if (s > 0) == world_is_high:
+                next_id = self._new_node(v, next_id, 0)
+            else:
+                next_id = self._new_node(v, 0, next_id)
+
+        return next_id
+
+    def _new_node(self, var, high, low):
+        new_id = len(self.nodes)
+        self.nodes.append((new_id, var, high, low))
+        return new_id
 
     def _dist(self, node_var, other_var):
         """Number of variable levels skipped between node_var and other_var in self.order.
@@ -532,7 +812,7 @@ class ReadBDD:
                 weight_high = counts[high_id] << self._dist(node_var, high_var)
                 weight_low = counts[low_id] << self._dist(node_var, low_var)
 
-                if random.random() * (weight_high + weight_low) < weight_high:
+                if CONFIG.rng.random() * (weight_high + weight_low) < weight_high:
                     config.add(node_var)
                     next_id = high_id
                 else:
@@ -541,7 +821,7 @@ class ReadBDD:
                 _, node_var, high_id, low_id = self.nodes[next_id]
 
             for var in range(1, self.nvars + 1):
-                if var not in decided and random.random() < 0.5:
+                if var not in decided and CONFIG.rng.random() < 0.5:
                     config.add(var)
 
             return config

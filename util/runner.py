@@ -85,6 +85,17 @@ def _run_with_popen(cmd, cwd, kwargs, timeout=None, capture=True):
     ) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            if in_worker:
+                _kill_pid(proc.pid)
+            else:
+                _kill_group(proc.pid)
+            # The killed process may still write a final flush in response to
+            # the signal (e.g. an anytime algorithm reporting its best result
+            # on SIGTERM) - drain that output instead of discarding it.
+            out, err = proc.communicate()
+            e.output, e.stderr = out, err
+            raise
         except BaseException:
             if in_worker:
                 _kill_pid(proc.pid)
@@ -293,13 +304,12 @@ def via_subprocess(cmd, cwd=None, rc=0, debug=False, **kwargs):
     UnexpectedStatuscodeException
         When the process exits with a code other than *rc* (and *rc* is not
         ``None``).
-    subprocess.TimeoutExpired
-        When *timeout* is set and the process does not finish in time.
     """
     timeout = kwargs.pop("timeout", None)
     ident = f"{hash(cmd)}{_time.time()}"
 
     tic(ident)
+    timeout_exc = None
     try:
         proc, out, err = _run_with_popen(
             cmd,
@@ -308,8 +318,19 @@ def via_subprocess(cmd, cwd=None, rc=0, debug=False, **kwargs):
             timeout=timeout,
             capture=not debug,
         )
+    except subprocess.TimeoutExpired as e:
+        timeout_exc = e
     finally:
         elapsed = toc(ident)
+
+    if timeout_exc is not None:
+        return Call(
+            returncode=None,
+            stdout=timeout_exc.output.decode("utf-8") if timeout_exc.output else None,
+            stderr=timeout_exc.stderr.decode("utf-8") if timeout_exc.stderr else None,
+            timed_out=True,
+            times={"time": elapsed},
+        )
 
     if rc is not None and proc.returncode != rc:
         out_str = out.decode("utf-8") if out else ""

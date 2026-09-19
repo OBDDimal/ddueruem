@@ -164,6 +164,8 @@ class DDNNIFE(Installable, Executable):
         """
         Implements build from Installable, builds ddnnife after all dependencies have been procured
         """
+        
+        D4.install()
 
         src_dir = path.join(CONFIG.CACHE_DIR, STUB, "bin")
         exe_dir = path.join(CONFIG.TOOLS_DIR, STUB)

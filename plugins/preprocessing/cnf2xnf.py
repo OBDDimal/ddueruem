@@ -1,10 +1,11 @@
+import itertools
 import re
 import shutil
 from copy import deepcopy
 from os import makedirs, path
 from tempfile import NamedTemporaryFile
 
-from formats import ensure_CNF2File
+from formats import CNF, ensure_CNF2File
 
 import config as CONFIG
 from util.plugins import Executable, GitDependency, Install, Installable, ToolDependency
@@ -32,9 +33,42 @@ class cnf2xnf(Installable, Executable):
         via_subprocess(f"{path_exe} {args}", debug=True, rc=None)
 
     @classmethod
-    @ensure_CNF2File
-    def identify_xor_groups(cls, file_in):
+    def identify_xors(cls, cnf):
+        """Recovers XORs encoded in CNF, returning a CNF whose .xors hold them
+        and whose .clauses only hold what remains. Known alternative groups are
+        kept."""
 
+        if not isinstance(cnf, CNF):
+            cnf = CNF(from_file=cnf)
+
+        alternative_groups = cnf.alternative_groups
+
+        result = cls._identify_xors(cnf.expanded())
+
+        # cnf2xnf keeps the variables but reports its own variable count and
+        # drops the names
+        result.nv = cnf.nv
+        result.comments = list(cnf.comments)
+
+        if alternative_groups:
+            # cnf2xnf only sees the expanded formula, so drop the pairwise
+            # clauses of the groups again
+            consumed = {
+                (-x, -y)
+                for group in alternative_groups
+                for x, y in itertools.combinations(sorted(group), 2)
+            }
+
+            result.clauses = [
+                c for c in result.clauses if tuple(sorted(c, key=abs)) not in consumed
+            ]
+            result.alternative_groups = [list(g) for g in alternative_groups]
+
+        return result
+
+    @classmethod
+    @ensure_CNF2File
+    def _identify_xors(cls, file_in):
         path_exe = path.join(CONFIG.TOOLS_DIR, STUB, STUB)
 
         file_in = path.abspath(file_in)
@@ -43,69 +77,7 @@ class cnf2xnf(Installable, Executable):
             file_tmp = file.name
             via_subprocess(f"{path_exe} {file_in} {file_tmp} --no-eliminate")
 
-            with open(file_tmp) as fp:
-                lines = fp.readlines()
-
-        clauses_rem = []
-        xor_groups = []
-
-        for line in lines:
-            line = line.strip()
-            if line.startswith("x"):
-                group = {
-                    int(x)
-                    for x in re.split(r"\s+", line[1:].strip())
-                    if x and abs(int(x)) > 0
-                }
-                xor_groups.append(group)
-
-            elif line.startswith("c") or line.startswith("p"):
-                continue
-            else:
-                clauses_rem.append(
-                    sorted(
-                        [
-                            int(x)
-                            for x in re.split(r"\s+", line[:-1].strip())
-                            if abs(int(x)) > 0
-                        ],
-                        key=abs,
-                    )
-                )
-
-        # clauses_rem = [clause for clause in clauses_rem if clause]
-
-        xor_groups_raw = sorted(deepcopy(xor_groups), key=len, reverse=True)
-        xor_groups = sorted(
-            [{abs(x) for x in group} for group in xor_groups], key=len, reverse=True
-        )
-        merged = True
-
-        while merged:
-            var2xor = dict()
-            merged = False
-
-            for i, group in enumerate(xor_groups):
-                for x in group:
-                    if x in var2xor:
-                        merged = True
-                        ind = var2xor[x]
-
-                        xor_groups[ind].update(group)
-
-                        for y in group:
-                            var2xor[y] = ind
-
-                        xor_groups[i] = None
-                        break
-                    else:
-                        var2xor[x] = i
-
-            xor_groups = [g for g in xor_groups if g is not None]
-
-        xor_variables = set(var2xor)
-
-        return xor_variables, xor_groups, xor_groups_raw, clauses_rem
+            return CNF(from_file=file_tmp)
 
     @classmethod
     def build(cls):

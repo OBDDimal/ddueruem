@@ -84,7 +84,7 @@ class Quicksampler(USampler, Installable, Executable):
 
         confs_final = []
 
-        cnf = CNF(from_file=_file_in)
+        cnf = CNF(from_file=_file_in).expanded()
         with Solver(bootstrap_with=cnf.clauses) as solver:
             for conf in confs:
                 if solver.solve(conf):

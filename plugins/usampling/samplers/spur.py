@@ -124,7 +124,7 @@ class Spur(USampler, Installable, Executable):
     @classmethod
     def _cardinalities(cls, file_in):
 
-        cnf = CNF(from_file=file_in)
+        cnf = CNF(from_file=file_in).expanded()
         var2count = {}
 
         with NamedTemporaryFile(suffix=".dimacs") as ntf:

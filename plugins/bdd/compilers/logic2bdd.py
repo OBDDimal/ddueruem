@@ -47,7 +47,7 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
         values={"dvo": lambda: list(dvo2name.keys())},
         ignores=["file_in", "file_out", "order"],
     )
-    def _compile(cls, file_in, file_out = None, order = None, use_xor = False, dvo = "win3c", complement_edges = False, **kwargs):
+    def _compile(cls, file_in, file_out = None, order = None, use_xor = True, dvo = "win3c", complement_edges = False, **kwargs):
 
         if dvo != "off":
             dvo = f"-reorder-method {dvo2name.get(dvo.lower())}"
@@ -82,7 +82,6 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
  
             # from
             # https://github.com/davidfa71/Extending-Logic/blob/master/runSPLOT.sh
-            
             call = via_subprocess(f'{logic2bdd} -line-length 70 -min-nodes 100000 -constraint-reorder minspan -base {filepath} -cudd {dvo} -no-static-comp {varfile} {expfile}', env=dict(LD_LIBRARY_PATH=path.dirname(lib)))
             call.add_time("time_pre", call_splot2model.get_time_total())
 
@@ -98,7 +97,6 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
             if file_out:
                 shutil.copy2(path.join(workpath, f'{fileprefix}.xml.dddmp'), file_out)
 
-
         return call
 
     @classmethod
@@ -110,7 +108,7 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
         time_pre = call.times.get("time_pre")
         time_kc = call.times.get("time")
 
-        return time_pre, time_kc, None, call.meta.get("size")
+        return dict(time_pre=time_pre, time_kc=time_kc, time_export=None, size=call.meta.get("size"))
 
     @classmethod
     def plain(cls, args):

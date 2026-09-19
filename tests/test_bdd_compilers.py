@@ -3,10 +3,16 @@ from tempfile import NamedTemporaryFile
 import pytest
 from bdd import BDD, BDD_Compiler
 from bdd.compilers import OxiDD
+from formats import CNF
+from svo.heuristics import Mince
+
+import preprocessing
+
 
 @pytest.mark.parametrize("compiler", BDD_Compiler.get_plugins())
 def test_install(compiler):
     compiler.install()
+    
     assert compiler.check()
 
 
@@ -46,7 +52,7 @@ def test_complex_bdd_compilation(data, compiler):
     filepath, expected_ssat = data
 
     with NamedTemporaryFile(suffix=".dddmp") as file:
-        compiler.compile(filepath, file_out=file.name, best=True, save_varnames = True)
+        compiler.compile(filepath, file_out=file.name, best=True)
         bdd = BDD(from_file=file.name)
 
         assert bdd.count_models() == expected_ssat
@@ -56,3 +62,29 @@ def test_complex_bdd_compilation(data, compiler):
         if compiler.__name__.lower() != "logic2bdd":
             # logic2bdd produces dddmp-3.0
             assert call.returncode == 0
+
+
+@pytest.mark.depends(on=["test_install"])
+@pytest.mark.parametrize("data", [*testdata])
+@pytest.mark.parametrize("compiler", BDD_Compiler.get_plugins())
+def test_complex_bdd_compilation_ase(data, compiler):
+
+    if compiler.__name__.lower() == "cnf2obdd":
+        pytest.skip("cnf2obdd does not support dddmp")
+
+    filepath, expected_ssat = data
+
+    cnf = CNF(from_file=filepath)
+    cnf2, old2new = preprocessing.simplify_atomic_sets(cnf, yield_old2new=True)
+    order2 = Mince.run(cnf2)
+
+    with NamedTemporaryFile(suffix=".dddmp") as file:
+        
+        compiler.compile(cnf2, file_out=file.name, order=order2)
+        bdd = BDD(from_file=file.name)
+        
+        assert bdd.count_models() == expected_ssat
+
+        bdd.undo_atomic_sets(old2new)
+
+        assert bdd.count_models() == expected_ssat

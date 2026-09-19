@@ -24,6 +24,7 @@ class Force(SVO):
         append_remaining=True,
         weighted_clauses=None,
         weighted_weight=1,
+        **kwargs,
     ):
 
         _, clauses, nv = svo.args_triage(*args)
@@ -87,87 +88,98 @@ class Force(SVO):
 
 
 class ForceXG(SVO):
+    """Force on groups: variables of alternative groups / xors that are
+    already known to the CNF (cnf.alternative_groups) are kept together,
+    ordering the groups as units. Overlapping groups are merged together, as
+    this is for ordering only."""
 
     @classmethod
     def run(
         cls,
         *args,
         constants=None,
-        xor_variables=None,
-        xor_groups=None,
-        clauses_rem=None,
-        use_mince=False,
-        use_rank=True,
+        use_rank = True,
+        **kwargs,
     ):
 
         cnf, _, _ = svo.args_triage(*args)
 
         if constants is None:
-            cnf, cores, deads = preprocessing.simplify_yield_unit_clauses(cnf)
+            # only what the CNF states itself (e.g. after bb / duepre), no
+            # solving here
+            constants = {abs(clause[0]) for clause in cnf.clauses if len(clause) == 1}
 
-            constants = cores.union(deads)
+        clauses_plain = []
+        for clause in cnf.clauses:
+            clause = [x for x in clause if abs(x) not in constants]
 
-        if xor_variables is None or xor_groups is None or clauses_rem is None:
-            xor_variables, xor_groups, _, clauses_rem = (
-                preprocessing.identify_xor_groups(cnf)
-            )
+            if clause:
+                clauses_plain.append(clause)
+
+        # the alternative groups (children only, the parent is part of the
+        # clauses) are clustered. xors have no clauses left for Force to see,
+        # so they are edges (twice, as for the 2 binary clauses of a 2-ary
+        # xor), but not clustered - ignoring or clustering them is much worse
+        groups_raw = [
+            [x for x in group if x not in constants]
+            for group in cnf.alternative_groups
+        ]
+
+        for xor in cnf.xors:
+            variables = [abs(x) for x in xor if abs(x) not in constants]
+
+            if len(variables) > 1:
+                clauses_plain.extend([variables, variables])
+
+        grouped_variables, groups = preprocessing.merge_alt_groups(
+            [group for group in groups_raw if group]
+        )
 
         var2group = dict()
         group_orders = []
 
-        if use_mince:
-            cnf = CNF(from_clauses=clauses_rem)
-            order = Mince.run(cnf)
+    
+        order = []
+        if use_rank:
+            order = Rank.run(clauses_plain, cnf.nv)
 
-        else:
-            order = []
-            if use_rank:
-                order = Rank.run(clauses_rem, cnf.nv)
+        order = Force.run(clauses_plain, cnf.nv, order=order)
 
-            order = Force.run(clauses_rem, cnf.nv, order=order)
+        position = {var: pos for pos, var in enumerate(order)}
 
-        for i, group in enumerate(xor_groups):
+        for i, group in enumerate(groups):
             for x in group:
                 var2group[abs(x)] = i + 1
 
-            order_g = [x for x in order if x in set(group)]
-
-            group_orders.append(order_g)
+            group_orders.append(sorted(group, key=lambda x: position.get(x, len(position))))
 
         new2old = dict()
         j = 1
         for i in range(1, cnf.nv + 1):
-            if i in xor_variables or i in constants:
+            if i in grouped_variables or i in constants:
                 continue
 
-            var2group[i] = len(xor_groups) + j
-            new2old[len(xor_groups) + j] = i
+            var2group[i] = len(groups) + j
+            new2old[len(groups) + j] = i
             j += 1
 
         pseudo_clauses = []
-        for clause in clauses_rem:
+        for clause in clauses_plain:
             clean = [var2group[abs(x)] for x in clause if abs(x) not in constants]
 
             if clean:
                 pseudo_clauses.append(set(clean))
 
-        if use_mince:
-            cnf = CNF(from_clauses=pseudo_clauses)
-            cnf.nv = len(set(var2group.values()))
+        order = []
+        if use_rank:
+            order = Rank.run(pseudo_clauses, max(var2group.values()))
 
-            order = Mince.run(cnf)
-
-        else:
-            order = []
-            if use_rank:
-                order = Rank.run(pseudo_clauses, max(var2group.values()))
-
-            order = Force.run(pseudo_clauses, max(set(var2group.values())), order=order)
+        order = Force.run(pseudo_clauses, max(set(var2group.values())), order=order)
 
         order_full = []
 
         for u in order:
-            if u <= len(xor_groups):
+            if u <= len(groups):
                 order_full.append(group_orders[u - 1])
             else:
                 order_full.append([new2old[u]])

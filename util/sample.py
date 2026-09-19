@@ -126,7 +126,7 @@ def process_sample(sample, raw=False, verify_with=None, remove_duplicates=True):
     solver = None
 
     if verify_with is not None:
-        cnf = CNF(from_file=verify_with)
+        cnf = CNF(from_file=verify_with).expanded()
         solver = Solver(bootstrap_with=cnf.clauses)
         n_invalid = 0
 

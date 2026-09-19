@@ -3,8 +3,12 @@ from copy import copy
 from formats import CNF
 from pysat.solvers import Solver
 
+# merged variables are named by joining their names, unless this gets too long
+MAX_NAME_LENGTH = 64
+
 
 def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
+    cnf = cnf.expanded()
 
     cores = set()
     deads = set()
@@ -12,6 +16,11 @@ def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
 
     atomic_sets = []
 
+    # NOT optional: previous_cands[y] holds the candidate set of an earlier
+    # variable that y was a candidate of. Every variable equivalent to y must
+    # also be in that set, so intersecting shrinks the candidates (and thereby
+    # the number of SAT calls) for later variables. Without it this does not
+    # finish on real feature models (e.g. automotive01).
     previous_cands = {}
 
     with Solver(bootstrap_with=cnf.clauses) as solver:
@@ -87,11 +96,100 @@ def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
         return atomic_sets
 
 
-def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, crossover=True):
+def compute_atomic_literal_sets(cnf, yield_core_dead=False):
+    """Computes atomic literal sets: a, b (signed literals) end up in the
+    same set if they are logically equivalent, i.e. a <-> b.
 
-    atomic_sets, cores, deads = compute_atomic_sets(
-        cnf, yield_core_dead=True, crossover=crossover
-    )
+    This subsumes atomic sets (which only ever relate same-signed literals,
+    i.e. x <-> y) and additionally captures anti-correlation: x and y are
+    also merged (as x and -y) if y is always false whenever x is true and
+    vice versa, i.e. x <-> -y.
+    """
+
+    cnf = cnf.expanded()
+
+    cores = set()
+    deads = set()
+    decided = set()
+
+    atomic_literal_sets = []
+
+    with Solver(bootstrap_with=cnf.clauses) as solver:
+
+        for x in range(1, cnf.nv + 1):
+            if x in decided:
+                continue
+
+            aset = {x}
+
+            if solver.solve(assumptions=[x]):
+                config1 = set(solver.get_model())
+
+                if solver.solve(assumptions=[-x]):
+                    config2 = set(solver.get_model())
+                else:
+                    cores.add(x)
+                    decided.add(x)
+                    continue
+            else:
+                deads.add(x)
+                decided.add(x)
+                continue
+
+            # candidate literals: true alongside x, false alongside -x in
+            # these two witnessing models (whichever polarity that takes)
+            cands = {
+                l
+                for l in config1
+                if abs(l) != x and abs(l) not in decided and -l in config2
+            }
+
+            # only test each unordered pair once: the reverse direction is
+            # covered when the smaller-indexed variable was itself x
+            cands = {l for l in cands if abs(l) > x}
+
+            while cands:
+                l = cands.pop()
+
+                if not solver.solve([x, -l]):
+                    if not solver.solve([-x, l]):
+                        aset.add(l)
+                    else:
+                        model = set(solver.get_model())
+                        cands = {c for c in cands if c not in model}
+                else:
+                    model = set(solver.get_model())
+                    cands = {c for c in cands if c in model}
+
+            decided.update({abs(l) for l in aset})
+
+            if len(aset) > 1:
+                atomic_literal_sets.append(aset)
+
+        if len(cores) > 1:
+            atomic_literal_sets.append(cores)
+
+        if len(deads) > 1:
+            atomic_literal_sets.append(deads)
+
+    if yield_core_dead:
+        return atomic_literal_sets, cores, deads
+    else:
+        return atomic_literal_sets
+
+
+def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, crossover=True, literal_sets=False):
+    # semantic rewrite: works on (and yields) the plain, expanded formula
+    cnf = cnf.expanded()
+
+    compute = compute_atomic_literal_sets if literal_sets else compute_atomic_sets
+
+    if literal_sets:
+        atomic_sets, cores, deads = compute(cnf, yield_core_dead=True)
+    else:
+        atomic_sets, cores, deads = compute(
+            cnf, yield_core_dead=True, crossover=crossover
+        )
 
     atomic_sets = sorted(atomic_sets, key=len)
 
@@ -155,7 +253,7 @@ def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, cros
     if dead_var > 0:
         clauses_new.append([-dead_var])
 
-    cache.update([hash(str(sorted(clause, key=abs))) for clause in clauses_new])
+    cache.update([tuple(sorted(clause, key=abs)) for clause in clauses_new])
 
     for clause in cnf.clauses:
 
@@ -183,23 +281,26 @@ def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, cros
 
         nclause = sorted(nclause, key=abs)
 
-        if not satisfied and nclause and (hsh := hash(str(nclause))) not in cache:
+        if not satisfied and nclause and (key := tuple(nclause)) not in cache:
             clauses_new.append(nclause)
-            cache.add(hsh)
+            cache.add(key)
 
     comments = []
     if cnf.var2names:
-        new2names = {}
+        new2old = {}
 
         for k, v in old2new.items():
-            if v in new2names:
-                new2names[v].append(cnf.var2names[k])
-            else:
-                new2names[v] = [cnf.var2names[k]]
+            new2old.setdefault(abs(v), []).append(k)
 
         for i in range(1, current):
-            # FIXME: This potentially creates very long variable names, breaking e.g. BDDSampler, better idea? 
-            comments.append(f'c {i} {"_&_".join(new2names[i])}')
+            names = [cnf.var2names[k] for k in sorted(new2old[i])]
+            name = "_&_".join(names)
+
+            if len(name) > MAX_NAME_LENGTH:
+                # fall back to the original variable ids
+                name = "vars_" + "_".join(str(k) for k in sorted(new2old[i]))
+
+            comments.append(f"c {i} {name}")
 
     cnf2 = CNF(from_clauses=clauses_new, nv=current - 1, comments=comments)
 

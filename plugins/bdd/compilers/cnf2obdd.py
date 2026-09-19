@@ -46,7 +46,7 @@ class CNF2OBDD(BDD_Compiler, Installable):
 
         time_kc = call.times["time"]
 
-        return None, time_kc, None, size
+        return dict(time_pre=None, time_kc=time_kc, time_export=None, size=size)
 
     @classmethod
     def build(cls):

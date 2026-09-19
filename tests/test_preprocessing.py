@@ -34,7 +34,7 @@ def test_atomic_set_elimination(file_test):
 
     assert counter.count(cnf) == counter.count(cnf_ase)
 
-    cnf_ase_cd, cores2, deads2 = preprocessing.simplify_yield_unit_clauses(cnf_ase)
+    cnf_ase_cd, cores2, deads2 = preprocessing.simplify_yield_backbone(cnf_ase)
 
     assert cores1 == cores2
     assert deads1 == deads2
@@ -154,24 +154,35 @@ def test_xor_detection_detection(file_test):
 
     cnf = CNF(from_file=file_test)
 
-    xor_variables, xor_groups, xor_groups_raw, clauses_rem = (
-        preprocessing.identify_xor_groups(cnf)
-    )
+    cnf_alt = preprocessing.identify_alt_groups(cnf)
+    alt_groups_raw = cnf_alt.alternative_groups
 
-    for xg in xor_groups:
-        for x in xg:
-            if x not in xor_variables:
+    # detection leaves the input untouched and moves clauses into groups
+    assert not cnf.alternative_groups
+    assert len(cnf_alt.clauses) <= len(cnf.clauses)
+
+    # the groups replace their pairwise clauses without changing the formula
+    def normalized(clauses):
+        return {tuple(sorted(c, key=abs)) for c in clauses}
+
+    assert normalized(cnf_alt.expanded().clauses) == normalized(cnf.clauses)
+
+    grouped_variables, alt_groups = preprocessing.merge_alt_groups(alt_groups_raw)
+
+    for ag in alt_groups:
+        for x in ag:
+            if x not in grouped_variables:
                 assert False
 
-    for xg in xor_groups_raw:
-        for x in xg:
-            if x not in xor_variables:
+    for ag in alt_groups_raw:
+        for x in ag:
+            if abs(x) not in grouped_variables:
                 assert False
 
     cache = set()
-    for xg in xor_groups:
+    for ag in alt_groups:
 
-        for x in xg:
+        for x in ag:
             if x in cache:
                 assert False
 
@@ -193,22 +204,16 @@ def test_core_dead_detection(file_test):
     cnf = CNF(from_file=file_test)
 
     cores1, deads1 = preprocessing.compute_core_deads(cnf)
-    cores2, deads2 = preprocessing.compute_core_deads2(cnf)
-    _, cores3, deads3 = preprocessing.compute_atomic_sets(cnf, yield_core_dead=True)
+    _, cores2, deads2 = preprocessing.compute_atomic_sets(cnf, yield_core_dead=True)
 
     assert isinstance(cores1, set)
     assert isinstance(cores2, set)
-    assert isinstance(cores3, set)
 
     assert isinstance(deads1, set)
     assert isinstance(deads2, set)
-    assert isinstance(deads3, set)
 
     assert cores1 == cores2
-    assert cores2 == cores3
-
     assert deads1 == deads2
-    assert deads2 == deads3
 
 
 # PMC
@@ -276,3 +281,44 @@ def test_arjun(file_test):
     counter = Counter()
 
     assert counter.count(cnf) == counter.count(cnf_pp)
+
+
+def test_dialect_roundtrip(tmp_path):
+    dialect = "p cnf 5 1\no -1 2 3 4 0\nx -1 5 0\n-5 2 0\n"
+    file_in = tmp_path / "in.dimacs"
+    file_in.write_text(dialect)
+
+    cnf = CNF(from_file=str(file_in))
+
+    # the o-line verbatim, plus the pairs with the negative literal
+    # (child -> parent) are clauses, the positive literals are the group
+    assert sorted(cnf.clauses) == sorted(
+        [[-5, 2], [-1, 2, 3, 4], [1, -2], [1, -3], [1, -4]]
+    )
+    assert cnf.alternative_groups == [[2, 3, 4]]
+    assert cnf.xors == [[-1, 5]]
+    assert cnf.nv == 5
+
+    # dialect survives a write / read cycle ...
+    file_out = tmp_path / "out.dimacs"
+    cnf.to_file(str(file_out), dialect=True)
+
+    assert "o -1 2 3 4 0" in file_out.read_text()
+
+    cnf2 = CNF(from_file=str(file_out))
+
+    assert (sorted(cnf2.clauses), cnf2.alternative_groups, cnf2.xors) == (
+        sorted(cnf.clauses),
+        cnf.alternative_groups,
+        cnf.xors,
+    )
+
+    # ... while the default writes plain, semantically identical DIMACS
+    file_plain = tmp_path / "plain.dimacs"
+    cnf.to_file(str(file_plain))
+    plain = CNF(from_file=str(file_plain))
+
+    assert not plain.alternative_groups and not plain.xors
+    assert sorted(plain.clauses) == sorted(cnf.expanded().clauses)
+    # 5 clauses, 3 pairwise for the group, 2 for the xor
+    assert len(plain.clauses) == 10

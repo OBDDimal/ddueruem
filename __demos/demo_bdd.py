@@ -34,13 +34,13 @@ if __name__ == "__main__":
     cnf = CNF(from_file=filepath)
 
     # Propagates core and dead variables
-    cnf = preprocessing.simplify_unit_clauses(cnf)
+    cnf = preprocessing.simplify_backbone(cnf)
 
     # Variable ordering using deterministic Force
     order = DetForce.run(cnf)
 
     with CUDD(order=order, dvo="win3c") as mgr:
-        bdd, _ = mgr.compile_cnf(cnf, progress=True, dvo_control=True)
+        bdd = mgr.compile_cnf(cnf, progress=True, dvo_control=True)
 
         print("Size:", mgr.size(bdd))
         print("Count (CUDD):", mgr.count_models(bdd), "<- too large as CUDD uses float")

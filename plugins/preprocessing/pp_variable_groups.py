@@ -1,78 +1,75 @@
 import itertools
-from copy import deepcopy
 
 
-def identify_xor_groups(cnf, min_size=2):
-    var2pairs = dict()
+def identify_alt_groups(cnf, min_size=2):
+    """Detects alternative groups in cnf.clauses and moves them to
+    cnf.alternative_groups: the positive literals of a clause (l1 | .. | ln)
+    that are pairwise exclusive, i.e. (-li | -lj) is a clause for each pair.
+    For `parent -> exactly one child` these are the children, the parent
+    stays in the clauses: (-parent | children..) and (-child | parent).
+
+    Only the pairwise clauses of the group are dropped. Returns the resulting
+    CNF (a copy, cnf itself is untouched). Groups are never merged."""
+
+    cnf = cnf.copy()
 
     clauses = [sorted(clause, key=abs) for clause in cnf.clauses]
 
-    clauses2 = [clause for clause in clauses if len(clause) == 2]
+    binary = {tuple(clause) for clause in clauses if len(clause) == 2}
 
-    for clause in clauses2:
-        x, y = sorted(clause, key=abs)
-
-        if x in var2pairs:
-            var2pairs[x].add(y)
-        else:
-            var2pairs[x] = set([y])
-
-    xor = 0
-    xor_groups = []
-    xor_clauses = set()
+    groups = []
+    consumed = set()
 
     for clause in sorted(clauses, key=len):
-        cands = sorted([x for x in clause if x > 0])
+        cands = sorted(x for x in clause if x > 0)
 
         if len(cands) <= min_size:
             continue
 
-        pairs = set()
-        for x, y in itertools.combinations(cands, 2):
-            if -x in var2pairs:
-                if -y in var2pairs[-x]:
-                    pairs.add(str([-x, -y]))
+        pairs = [(-x, -y) for x, y in itertools.combinations(cands, 2)]
 
-        if len(pairs) == len(cands) * (len(cands) - 1) // 2:
-            xor += 1
-            xor_clauses.update(pairs)
-            xor_groups.append(set([abs(x) for x in cands]))
+        if all(pair in binary for pair in pairs):
+            if cands not in groups:
+                groups.append(cands)
 
-    clauses_rem = []
+            consumed.update(pairs)
 
-    for clause in clauses:
-        if str(clause) in xor_clauses:
-            continue
+    cnf.clauses = [clause for clause in clauses if tuple(clause) not in consumed]
+    cnf.alternative_groups = cnf.alternative_groups + sorted(
+        groups, key=len, reverse=True
+    )
 
-        clauses_rem.append(clause)
+    return cnf
 
-    xor_groups_raw = sorted(deepcopy(xor_groups), key=len, reverse=True)
-    xor_groups = sorted(deepcopy(xor_groups), key=len, reverse=True)
 
-    merged = True
+def merge_alt_groups(groups):
+    """Merges overlapping groups (alternative groups, xor variables) into
+    disjoint ones, also yielding the set of all variables covered by any
+    group."""
 
-    while merged:
-        var2xor = dict()
-        merged = False
+    # union-find over variables
+    parent = {}
 
-        for i, group in enumerate(xor_groups):
-            for x in group:
-                if x in var2xor:
-                    merged = True
-                    ind = var2xor[x]
+    def find(x):
+        parent.setdefault(x, x)
 
-                    xor_groups[ind].update(group)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
 
-                    for y in group:
-                        var2xor[y] = ind
+        return x
 
-                    xor_groups[i] = None
-                    break
-                else:
-                    var2xor[x] = i
+    for group in groups:
+        group = list(group)
 
-        xor_groups = [g for g in xor_groups if g is not None]
+        for x in group:
+            find(x)
 
-    xor_variables = set(var2xor)
+        for x in group[1:]:
+            parent[find(x)] = find(group[0])
 
-    return xor_variables, xor_groups, xor_groups_raw, clauses_rem
+    merged = dict()
+    for x in parent:
+        merged.setdefault(find(x), set()).add(x)
+
+    return set(parent), sorted(merged.values(), key=lambda g: (-len(g), min(g)))

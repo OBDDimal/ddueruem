@@ -1,3 +1,4 @@
+import itertools
 import re
 import string
 from tempfile import NamedTemporaryFile
@@ -7,17 +8,83 @@ from pysat.formula import CNF as PySAT_CNF
 RE_VAR2NAME = re.compile(r"c\s+(?P<var>\d+)\s+(?P<name>.+[^\s]+)\s*$")
 
 
-class CNF(PySAT_CNF):
+def _split_dialect(text):
+    """Splits DIMACS text (as written by ddueruem-pre and dimagic) into plain
+    CNF text, one-hot lines ("o l1 .. ln 0") and xors ("x l1 .. ln 0")."""
 
-    def __init__(self, nv=None, comments=None, *args, **kwargs):
+    plain = []
+    alternative_groups = []
+    xors = []
+
+    for line in text.splitlines():
+        head = line[:2]
+
+        if head in ("o ", "x "):
+            lits = [int(x) for x in line[2:].split()]
+
+            if not lits or lits[-1] != 0:
+                raise ValueError(f"Unterminated dialect line: {line!r}")
+
+            (alternative_groups if head == "o " else xors).append(lits[:-1])
+        else:
+            plain.append(line)
+
+    return "\n".join(plain), alternative_groups, xors
+
+
+# an alternative group needs more (positive) members than this, smaller ones
+# stay pairwise clauses
+MIN_GROUP_SIZE = 2
+
+
+class CNF(PySAT_CNF):
+    """CNF with optional structure that is *known*, never computed on demand.
+
+    - clauses: CNF clauses
+    - alternative_groups: lists of variables of which at most one is true,
+      their pairwise "at most one" clauses are not part of clauses. For
+      `parent -> exactly one child` these are the children, the parent is
+      kept in the clauses: (-parent | child1 | .. ) and (-child | parent)
+    - xors: lists of literals whose XOR is true (XNF convention), their
+      clauses are not part of clauses
+
+    Files may use the dialect of ddueruem-pre and dimagic: "o l1 .. ln 0"
+    (exactly one literal is true) and "x l1 .. ln 0" (xor) lines. On reading,
+    an o-line is added to the clauses as it is (at least one), together with
+    the pairs involving a negative literal (`child -> parent`), and its
+    positive literals become an alternative group.
+
+    Use expanded() to get an equivalent plain CNF."""
+
+    def __init__(
+        self, nv=None, comments=None, *args, xors=None, alternative_groups=None, **kwargs
+    ):
+        one_hots, xs = [], []
+
+        require_p = "from_file" in kwargs
+
+        if require_p:
+            with open(kwargs.pop("from_file"), "r") as fp:
+                kwargs["from_string"] = fp.read()
+
+        if "from_string" in kwargs:
+            kwargs["from_string"], one_hots, xs = _split_dialect(kwargs["from_string"])
+
         super().__init__(*args, **kwargs)
+
+        self.alternative_groups = (
+            [list(g) for g in alternative_groups] if alternative_groups else []
+        )
+        self.xors = [list(x) for x in xors] if xors else xs
+
+        self._absorb_one_hots(one_hots)
+
+        if not (self.clauses or self.alternative_groups or self.xors):
+            raise ValueError("DIMACS contains no clauses.")
 
         # FIXME
         # workaround around implementation of _compute_nv in python-sat
         # https://github.com/pysathq/pysat/blob/e6a6a2bf78aa7ad806f47a84aecd1b7bfd5b3b89/pysat/formula.py#L3039C5-L3039C27
-
-        if not self.clauses:
-            raise ValueError("DIMACS contains no clauses.")
 
         if "from_clauses" in kwargs:
             if nv is not None:
@@ -28,29 +95,168 @@ class CNF(PySAT_CNF):
 
             self.clauses = [sorted(clause, key=abs) for clause in self.clauses]
 
-        if "from_file" in kwargs:
-            filename = kwargs["from_file"]
-
-            with open(filename, "r") as fp:
-                raw = fp.readlines()
-
+        if "from_string" in kwargs:
             pline = None
 
-            for line in raw:
+            for line in kwargs["from_string"].splitlines():
                 if line.startswith("p"):
                     pline = re.split(r"\s+", line)
                     break
 
-            if pline is None:
+            if pline is None and require_p:
                 raise ValueError("DIMACS file without p.")
-            else:
-                nv = int(pline[2])
-            # nc = pline[3]     # maybe use for validation of #clauses in the future
 
-            self.nv = nv
+            # nc = pline[3]     # maybe use for validation of #clauses in the future
+            if pline is not None:
+                self.nv = int(pline[2])
+
+            for group in self.alternative_groups:
+                self.nv = max(self.nv, *group)
+
+            for xor in self.xors:
+                self.nv = max(self.nv, *(abs(x) for x in xor))
+
+            for line in one_hots:
+                self.nv = max(self.nv, *(abs(x) for x in line))
 
         self._var2names = None
         self._names2var = None
+
+    def _absorb_one_hots(self, lines):
+        for line in lines:
+            line = sorted(line, key=abs)
+
+            # at least one, verbatim
+            self.clauses.append(line)
+
+            # the other pairs are "at most one" clauses, those with a
+            # negative literal (`child -> parent`) stay clauses
+            self.clauses.extend(
+                [-a, -b] for a, b in itertools.combinations(line, 2) if a < 0 or b < 0
+            )
+
+            positives = [x for x in line if x > 0]
+
+            if len(positives) > MIN_GROUP_SIZE:
+                self.alternative_groups.append(positives)
+            else:
+                self.clauses.extend(
+                    [-a, -b] for a, b in itertools.combinations(positives, 2)
+                )
+
+    def expanded(self):
+        """Equivalent plain CNF: pairwise "at most one" clauses for every
+        alternative group and 2^(n-1) clauses for every n-ary XOR. Can be
+        expensive, so only call when the full formula is really required."""
+
+        clauses = [list(clause) for clause in self.clauses]
+
+        for group in self.alternative_groups:
+            clauses.extend(
+                [-x, -y] for x, y in itertools.combinations(sorted(group), 2)
+            )
+
+        for xor in self.xors:
+            variables = sorted(abs(x) for x in xor)
+            odd = sum(1 for x in xor if x < 0) % 2 == 0    # required parity of the variables
+
+            for signs in itertools.product((1, -1), repeat=len(variables)):
+                # forbids the one assignment that violates the parity
+                if (sum(1 for s in signs if s < 0) % 2 == 1) == odd:
+                    continue
+
+                clauses.append([s * v for s, v in zip(signs, variables)])
+
+        cnf = CNF(from_clauses=clauses, nv=self.nv, comments=list(self.comments))
+        cnf.nv = self.nv
+
+        return cnf
+
+    def _one_hot_lines(self):
+        """The alternative groups as o-lines, as far as the clauses allow: a
+        group needs its "at least one" clause (with the parent, if any) and
+        the `child -> parent` clauses. Returns the lines, the clauses they
+        replace, and the groups that cannot be expressed this way."""
+
+        present = {tuple(sorted(c, key=abs)) for c in self.clauses}
+
+        by_positives = {}
+        for clause in self.clauses:
+            if len(clause) > 2:
+                by_positives.setdefault(
+                    frozenset(x for x in clause if x > 0), sorted(clause, key=abs)
+                )
+
+        lines, replaced, loose = [], set(), []
+
+        for group in self.alternative_groups:
+            line = by_positives.get(frozenset(group))
+
+            if line is None:
+                loose.append(group)
+                continue
+
+            needed = {tuple(line)} | {
+                (-a, -b) for a, b in itertools.combinations(line, 2) if a < 0 or b < 0
+            }
+
+            if needed <= present:
+                lines.append(line)
+                replaced |= needed
+            else:
+                loose.append(group)
+
+        return lines, replaced, loose
+
+    def copy(self):
+        cnf = CNF(
+            from_clauses=self.clauses,
+            nv=self.nv,
+            comments=list(self.comments),
+            xors=self.xors,
+            alternative_groups=self.alternative_groups,
+        )
+        cnf.nv = self.nv
+
+        return cnf
+
+    def to_fp(self, file_pointer, comments=None, as_dnf=False, dialect=False):
+        """dialect=False writes plain DIMACS (expanded), which every external
+        tool understands; dialect=True writes "o"/"x" lines instead."""
+
+        if not dialect:
+            if self.alternative_groups or self.xors:
+                return self.expanded().to_fp(file_pointer, comments, as_dnf)
+
+            return super().to_fp(file_pointer, comments, as_dnf)
+
+        lines, replaced, loose = self._one_hot_lines()
+
+        clauses = [c for c in self.clauses if tuple(sorted(c, key=abs)) not in replaced]
+
+        for group in loose:
+            clauses.extend([-x, -y] for x, y in itertools.combinations(sorted(group), 2))
+
+        for comment in list(self.comments) + list(comments or []):
+            print(comment, file=file_pointer)
+
+        print("p cnf", self.nv, len(clauses), file=file_pointer)
+
+        for line in lines:
+            print("o", *line, 0, file=file_pointer)
+
+        for xor in self.xors:
+            print("x", *xor, 0, file=file_pointer)
+
+        for clause in clauses:
+            print(*clause, 0, file=file_pointer)
+
+    def to_file(self, fname, comments=None, as_dnf=False, compress_with="use_ext", dialect=False):
+        if not dialect:
+            return super().to_file(fname, comments, as_dnf, compress_with)
+
+        with open(fname, "w") as fp:
+            self.to_fp(fp, comments, dialect=True)
 
     @property
     def var2names(self):
@@ -89,7 +295,9 @@ class CNF(PySAT_CNF):
         return list(self.var2names.values())
 
     def __str__(self):
-        return f"ddueruem.formats.CNF NV: {self.nv} | NC: {len(self.clauses)} | CW: {sum([len(cl) for cl in self.clauses]) / len(self.clauses)}"
+        cw = sum(len(cl) for cl in self.clauses) / max(len(self.clauses), 1)
+
+        return f"ddueruem.formats.CNF NV: {self.nv} | NC: {len(self.clauses)} | CW: {cw} | NA: {len(self.alternative_groups)} | NX: {len(self.xors)}"
 
     def get_order(self):
 
@@ -121,8 +329,12 @@ class CNF(PySAT_CNF):
 
         return order
 
-    def save_with_order(self, file_out, order, align_clauses=True):
-        cnf = CNF(from_clauses=self.clauses)
+    def save_with_order(self, file_out, order, align_clauses=True, dialect=False):
+        cnf = CNF(
+            from_clauses=self.clauses,
+            xors=self.xors,
+            alternative_groups=self.alternative_groups,
+        )
 
         if align_clauses:
             # FIXME: Quick & Dirty fix for cyclic dependency
@@ -132,17 +344,31 @@ class CNF(PySAT_CNF):
 
         cnf.nv = self.nv
 
-        comments = []
+        # the comments follow the header order, not the variable ids
+        var2names = self.var2names
 
-        for i in order:
-            pos = i - 1
-            comments.append(self.comments[pos])
+        if var2names:
+            cnf.comments = [f"c {i} {var2names[i]}" for i in order]
+        else:
+            cnf.comments = [self.comments[i - 1] for i in order]
 
-        cnf.comments = comments
-
-        cnf.to_file(file_out)
+        cnf.to_file(file_out, dialect=dialect)
 
     def rebase(self, dropped, escape_varnames=False):
+
+        used = max(
+            itertools.chain(
+                (abs(x) for clause in self.clauses for x in clause),
+                (abs(x) for xor in self.xors for x in xor),
+                (x for group in self.alternative_groups for x in group),
+            ),
+            default=0,
+        )
+
+        if used > self.nv:
+            raise ValueError(
+                f"variable {used} is used, but only {self.nv} variables are declared (p line)"
+            )
 
         var2names = self.var2names
 
@@ -172,6 +398,13 @@ class CNF(PySAT_CNF):
 
             clauses_new.append(clause_new)
 
+        self.alternative_groups = [
+            [old2new[x] for x in group] for group in self.alternative_groups
+        ]
+        self.xors = [
+            [(-1 if x < 0 else 1) * old2new[abs(x)] for x in xor] for xor in self.xors
+        ]
+
         self.nv = len(old2new)
         self.clauses = clauses_new
 
@@ -179,7 +412,13 @@ class CNF(PySAT_CNF):
 
         new2old = {v: k for k, v in old2new.items()}
 
-        for x in range(1, varid):
+        # keep the order of the header, it is the variable order
+        new_ids = [old2new[k] for k in var2names if k in old2new]
+
+        if len(new_ids) != len(old2new):
+            new_ids = list(range(1, varid))
+
+        for x in new_ids:
             varname = var2names[new2old[x]]
 
             if escape_varnames:
@@ -195,66 +434,23 @@ class CNF(PySAT_CNF):
     def sanitize_variable_names(self):
         self.rebase([], escape_varnames=True)
 
-    def aligning_clone(self, xor_groups, xor_groups_raw):
-        """Group members of xor groups continuously together"""
-
-        old2new = {}
-
-        xor_groups_new = []
-
-        i = 1
-        for group in xor_groups:
-            group_new = set()
-
-            for x in group:
-                old2new[x] = i
-                group_new.add(i)
-                i += 1
-
-            xor_groups_new.append(group_new)
-
-        for x in range(1, self.nv + 1):
-            if x not in old2new:
-                old2new[x] = i
-                i += 1
-
-        # apply mapping to clauses
-        clauses_new = []
-
-        for clause in self.clauses:
-            clause_new = []
-
-            for x in clause:
-                clause_new.append((x // abs(x)) * old2new[abs(x)])
-
-            clauses_new.append(sorted(clause_new))
-
-        cnf = CNF(from_clauses=clauses_new)
-        cnf.nv = self.nv
-
-        # apply mapping to or_groups_raw
-        xor_groups_raw_new = []
-
-        for group in xor_groups_raw:
-            group_new = set()
-
-            for x in group:
-                group_new.add(old2new[x])
-
-            xor_groups_raw_new.append(group_new)
-
-        return cnf, xor_groups, xor_groups_raw_new, old2new
-
-
     def to_sxfm(self, file_out):
         def safename(name):
-            SAFE_CHARS = set(string.ascii_letters + string.digits + "_")
-            return f'"{name}"' if any(char not in SAFE_CHARS for char in name) else name
+            # splot2model's lexer has no quoting/escaping: its `id` token is
+            # [a-zA-Z_0-9."+$/><-]*, so wrapping a name in quotes doesn't make
+            # it atomic - '"' is just another literal id character there.
+            # Any other character (e.g. "&", used as a separator when merging
+            # atomic-set variable names) instead ends the token early and
+            # splits the name into several unrelated/unknown features. So we
+            # replace unsafe characters instead of quoting them.
+            SAFE_CHARS = set(string.ascii_letters + string.digits + "._+$/><-")
+            return "".join(char if char in SAFE_CHARS else "_" for char in name)
 
         features = self.var2names
+        clauses = self.expanded().clauses
 
         root_id = 1
-        for clause in self.clauses:
+        for clause in clauses:
             if len(clause) == 1:
                 root_id = abs(clause[0])        
 
@@ -273,7 +469,7 @@ class CNF(PySAT_CNF):
 
         lines.append("<constraints>")
         index = 1
-        for clause in self.clauses:
+        for clause in clauses:
             if len(clause) == 1 and abs(clause[0]) == root_id:
                 continue  # already encoded as the root feature
             terms = []
@@ -310,8 +506,13 @@ def ensure_CNF2File(f, name="file_in"):
             with NamedTemporaryFile(suffix=".dimacs") as tf:
                 file_tmp = tf.name
 
+                # structure-aware consumers get the "o"/"x" lines, all others
+                # the expanded plain CNF
+                structured = getattr(cls_or_self, "supports_structure", None)
+                dialect = bool(structured and structured())
+
                 file_or_cnf.sanitize_variable_names()
-                file_or_cnf.to_file(file_tmp)
+                file_or_cnf.to_file(file_tmp, dialect=dialect)
 
                 if cls_or_self:
                     return f(cls_or_self, file_tmp, *args[2:], **kwargs)

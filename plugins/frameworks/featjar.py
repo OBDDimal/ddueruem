@@ -76,8 +76,10 @@ class FeatJar(Installable, Executable):
 
             call = via_subprocess(cmd, rc=None)
 
-            ints = int(re.split(r"[\n\s]+", call.stdout)[0].strip())
-            ints += int(re.split(r"[\n\s]+", call.stdout)[1].strip())
+            lines = re.split("\n+", call.stdout)
+
+            ints = int(lines[1].strip())
+            # ints += int(lines[3].strip())
 
         return ints
 
@@ -103,7 +105,7 @@ class FeatJar(Installable, Executable):
     @classmethod
     def parse_featjar_sample_format(cls, file_in, file_sample, ommit_leading_columns=1):
 
-        cnf = CNF(from_file=file_in)
+        cnf = CNF(from_file=file_in).expanded()
 
         with open(file_sample, "r") as file:
             lines = file.readlines()
@@ -196,7 +198,7 @@ class FeatJar(Installable, Executable):
 
         file_abs = path.abspath(file_in)
 
-        cnf = CNF(from_file=file_in)
+        cnf = CNF(from_file=file_in).expanded()
 
         slice_by_names = [cnf.var2names[var] for var in slice_by_vars]
 
@@ -265,7 +267,7 @@ class FeatJar(Installable, Executable):
 
         makedirs(path.join(CONFIG.TOOLS_DIR, STUB), exist_ok=True)
 
-        jars = glob.glob(path.join(src_dir, "all", "build", "libs", "*-all.jar"))
+        jars = glob.glob(path.join(src_dir, "all", "build", "libs", "feat.jar"))
 
         for jar in jars:
             shutil.copy2(jar, path.join(CONFIG.TOOLS_DIR, STUB, f"{STUB}.jar"))

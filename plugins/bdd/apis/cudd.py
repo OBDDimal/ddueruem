@@ -13,10 +13,11 @@ from ctypes import (
 )
 from os import makedirs, path, linesep
 import re
+from tempfile import NamedTemporaryFile
 import preprocessing
 from climplicit import command
 from formats import CNF
-from svo.heuristics import ForceXG, DetForce, ForceBest, ForceBest, Force, Mince, ReMince
+from svo.heuristics import ForceXG, DetForce, ForceBest, Mince, ReMince
 
 import config as CONFIG
 from util.benchmarking import tic, toc
@@ -24,7 +25,6 @@ from util.cli import cli, formatting
 from util.plugins import ArchiveDependency, Install, Installable, ToolDependency
 from util.runner import via_subprocess
 
-from svo import svo
 from ..bdd import BDD
 
 from preprocessing import PMC
@@ -32,7 +32,6 @@ from preprocessing import PMC
 SO_LOCATION = path.join(CONFIG.TOOLS_DIR, "cudd", "libcudd.so")
 
 import random
-from collections import defaultdict
 
 # -----------------------------------------------------------------------------
 # CUDD Structs
@@ -72,11 +71,12 @@ class CUDD(BDD, Installable):
             "complement_edges": "Build and export with complement edges",
             "dvo": "Strategy for Dynamic Variable Ordering",
             "no_dvo_control": "Disable active DVO control from SPLC'24",
-            "no_xor": "Do not recover XORs",
+            "no_groups": "Do not exploit alternative groups / XORs of the CNF",
             "progress": "Show progress bar",
             "soft": "BDD compilation is interrupted at timeout with the partial BDD being stored",
             "intermediate_exports": "Export intermediate BDDs every k clauses (significantly slower!, 0 = disabled)",
             "save_varnames": "Export with variable names (if available)",
+            "balanced": "Combine clauses using a balanced (divide-and-conquer) bracketing scheme instead of left-deep folding",
         },
         values={"dvo": lambda: CUDD.available_dvo_heuristics()},
         ignores=["file_in", "file_out", "order"],
@@ -90,10 +90,12 @@ class CUDD(BDD, Installable):
         best=False,
         soft=False,
         no_dvo_control=False,
-        no_xor=False,
+        no_groups=False,
         progress=False,
         complement_edges=False,
         save_varnames=False,
+        balanced=False,
+        **kwargs,
     ):
 
         varnames = None
@@ -105,90 +107,65 @@ class CUDD(BDD, Installable):
             if save_varnames:
                 varnames = cnf.variables_by_name
 
-            cnf, cores, deads = preprocessing.simplify_yield_unit_clauses(cnf)
+            constants = None
 
-            if not no_xor:
+            if no_groups:
+                cnf = cnf.expanded()
+
+            if not (cnf.alternative_groups or cnf.xors):
+                # plain input: simplify and recover alternative groups
+                cnf, cores, deads = preprocessing.simplify_yield_backbone(cnf)
                 constants = cores.union(deads)
 
-                xor_variables, xor_groups, xor_groups_raw, clauses_rem = (
-                    preprocessing.identify_xor_groups(cnf)
-                )
+                if not no_groups:
+                    cnf = preprocessing.identify_alt_groups(cnf)
 
-            if len(xor_groups_raw) < 20 or no_xor:
+            n_groups = len(cnf.alternative_groups) + len(cnf.xors)
 
-                cnf_pmc = PMC.run(cnf)
-                cnf2, old2new = preprocessing.simplify_atomic_sets(cnf_pmc, yield_old2new = True)
+            if n_groups < 20:
 
-                if set(old2new.keys()) == set(old2new.values()):
+                cnf = PMC.run(cnf)
 
-                    # Mince even with "bad" seed outperforms Force almost everytime
-                    order = Mince.run(cnf, seed = 42)
-                    limit = 1 << 17
-                    dvo = "win3c"
-                else:
-                    cnf = cnf_pmc
-                    # Mince even with "bad" seed outperforms Force almost everytime
-                    order = Mince.run(cnf2, seed = 42)
-
-                    new2old = defaultdict(list)
-
-                    for k, v in old2new.items():
-                        new2old[v].append(k)
-
-                    _order = sum([new2old[x] for x in order], [])
-                    for k, v in new2old.items():
-                        if len(v) == 1:
-                            continue
-                        new2old[k] = Force.run(cnf, order = _order, only = v)
-
-                    order = sum([new2old[x] for x in order], [])
-                    order2 = Force.run(cnf, order = order) 
-
-                    if (span2 := svo.compute_span(cnf.clauses, order2)) < (span1 := svo.compute_span(cnf.clauses, order)):
-                        order = order2
-
-                    order2 = Mince.run(cnf, seed = 42)
-                    if (span2 := svo.compute_span(cnf.clauses, order2)) < (span1 := svo.compute_span(cnf.clauses, order)):
-                        order = order2
-
-                    limit = 1 << 19
-                    # win3c is slightly faster (10% at most) but produces larger BDDs
-                    dvo = "win4c"
+                # Mince even with "bad" seed outperforms Force almost everytime
+                order = Mince.run(cnf, seed = CONFIG.seed_or(42))
+                limit = 1 << 17
+                dvo = "win3c"
 
             else:
                 order = ForceXG.run(
                     cnf,
                     constants=constants,
-                    xor_variables=xor_variables,
-                    xor_groups=xor_groups,
-                    clauses_rem=clauses_rem,
-                    use_rank=True,
+                    use_rank = False,
                 )
-                limit = 1 << 17
+                limit = 1 << 18
                 dvo = "win3c"
 
             time_pre = toc()
 
             tic()
-            with CUDD(order=order, dvo = dvo, dvo_limit = limit) as mgr:
+            # the balanced scheme has no equivalent of dvo_control's manual
+            # reorder-threshold management, so instead of disabling DVO
+            # outright, leave the library's own automatic reordering (dvo,
+            # as constructed above) in charge over the live nodes for the
+            # whole compile
+            with CUDD(order=order, dvo=dvo, dvo_limit=limit) as mgr:
 
-                if len(xor_groups) < 20 or no_xor:
-                    bdd, meta = mgr.compile_cnf(
+                if balanced:
+                    bdd = mgr.compile_balanced(
+                        cnf,
+                        progress=progress,
+                        soft_timeout=soft if soft else 0,
+                    )
+                else:
+                    bdd = mgr.compile_cnf(
                         cnf,
                         dvo_control=not no_dvo_control,
                         dco=no_dvo_control,
                         progress=progress,
                         soft_timeout=soft if soft else 0,
                     )
-                else:
-                    bdd, meta = mgr.compile_xor_clauses(
-                        clauses=clauses_rem,
-                        xor_groups=xor_groups_raw,
-                        dvo_control=not no_dvo_control,
-                        dco=no_dvo_control,
-                        progress=progress,
-                        soft_timeout=soft if soft else 0,
-                    )
+
+                meta = mgr.get_last_meta()
 
                 size = mgr.size(bdd)
                 time_kc = toc()
@@ -215,13 +192,27 @@ class CUDD(BDD, Installable):
 
             tic()
             with CUDD(order=order, dvo=dvo) as mgr:
-                bdd, meta = mgr.compile_file(
-                    file_in,
-                    dvo_control=not no_dvo_control,
-                    dco=no_dvo_control,
-                    progress=progress,
-                    soft_timeout=soft if soft else 0,
-                )
+                cnf = CNF(from_file=file_in)
+
+                if no_groups:
+                    cnf = cnf.expanded()
+
+                if balanced:
+                    bdd = mgr.compile_balanced(
+                        cnf,
+                        progress=progress,
+                        soft_timeout=soft if soft else 0,
+                    )
+                else:
+                    bdd = mgr.compile_cnf(
+                        cnf,
+                        dvo_control=not no_dvo_control,
+                        dco=no_dvo_control,
+                        progress=progress,
+                        soft_timeout=soft if soft else 0,
+                    )
+
+                meta = mgr.get_last_meta()
 
                 size = mgr.size(bdd)
                 time_kc = toc()
@@ -237,7 +228,29 @@ class CUDD(BDD, Installable):
                     )
                     time_export = toc()
 
+        remaining_clauses_file = None
         if meta.get("interrupted"):
+            remaining = meta.get("remaining_clauses") or []
+
+            if remaining:
+                cnf_remaining = CNF(from_clauses=remaining)
+                cnf_remaining.nv = len(order)
+
+                # varnames may no longer line up with variable ids after the
+                # preprocessing done in the "best" branch, so only attach them
+                # when we know they are still trustworthy
+                if varnames and not best:
+                    cnf_remaining.comments = [
+                        f"c {i} {name}" for i, name in enumerate(varnames, start=1)
+                    ]
+
+                tmp = NamedTemporaryFile(
+                    delete=False, dir="/tmp", prefix="ddueruem-soft-", suffix=".dimacs"
+                )
+                tmp.close()
+                cnf_remaining.to_file(tmp.name)
+                remaining_clauses_file = tmp.name
+
             cli.warn(
                 "BDD compilation was interrupted by soft timeout after",
                 formatting.h(f"{soft}s"),
@@ -249,7 +262,12 @@ class CUDD(BDD, Installable):
             )
 
         return dict(
-            size=size, time_pre=time_pre, time_kc=time_kc, time_export=time_export
+            size=size,
+            time_pre=time_pre,
+            time_kc=time_kc,
+            time_export=time_export,
+            interrupted=meta.get("interrupted", False),
+            remaining_clauses_file=remaining_clauses_file,
         )
 
     @classmethod
@@ -274,16 +292,26 @@ class CUDD(BDD, Installable):
         return True
 
     @classmethod
+    def supports_structure(cls):
+        return True
+
+    @classmethod
+    def supports_balanced_construction(cls):
+        return True
+
+    @classmethod
     def extract_meta(cls, call, file_out):
         """CUDD is not run via via_subprocess, so returncode contains the actual meta data"""
 
         meta = call.returncode
 
-        return (
-            meta.get("time_pre"),
-            meta.get("time_kc"),
-            meta.get("time_export"),
-            meta.get("size"),
+        return dict(
+            time_pre=meta.get("time_pre"),
+            time_kc=meta.get("time_kc"),
+            time_export=meta.get("time_export"),
+            size=meta.get("size"),
+            interrupted=meta.get("interrupted", False),
+            remaining_clauses_file=meta.get("remaining_clauses_file"),
         )
 
     class DVO(BDD.DVO):
@@ -472,15 +500,26 @@ class CUDD(BDD, Installable):
 
         cls._debug = declare(cls._cudd.Cudd_DebugCheck, [POINTER(DdManager)], c_int)
 
+        cls._srandom = declare(cls._cudd.Cudd_Srandom, [c_int], None)
+
     def __init__(self, dvo=None, order=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
         self.mgr = self._init(0, 0, 256, 1 << 22, 0)
 
+        # CUDD's random reordering heuristics draw from its own generator
+        if CONFIG.SEED is not None:
+            self._srandom(CONFIG.SEED & 0x7FFFFFFF)
+
         if dvo is None:
             self.dvo = self.DVO.default()
             self.disable_dvo()
         elif dvo == "off":
+            # self.dvo must reflect OFF, not stay None (its value from
+            # BDD.__init__) - controlled_dvo's "too big" branch reads it back
+            # via self.dvo_selected/enable_dvo when handing control back to
+            # the library, and DVO.get(None) blows up
+            self.dvo = self.DVO.OFF
             self.disable_dvo()
         else:
             self.dvo = self.DVO.get(dvo)
@@ -768,6 +807,12 @@ class CUDD(BDD, Installable):
                 c_char_p(filename.encode("utf-8")),
                 None,
             )
+
+        # Dddmp_cuddAddArrayStore writes a stray ".add" line that makes the
+        # file invalid as a BDD dddmp file; export_ should hand back a file
+        # that's actually usable on its own, not rely on callers to know to
+        # separately post-process it (as BDD_Compiler.compile does)
+        self.format_dddmp(filename)
 
     # -----------------------------------------------------------------------------
     # Installation

@@ -1,5 +1,4 @@
-import random
-
+import config as CONFIG
 from svo import SVO, svo
 
 
@@ -10,7 +9,7 @@ class Random(SVO):
         _, clauses, nv = svo.args_triage(*args)
 
         order = list(range(1, nv + 1))
-        random.shuffle(order)
+        CONFIG.rng.shuffle(order)
 
         return order
 
