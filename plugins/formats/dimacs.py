@@ -56,6 +56,9 @@ class CNF(PySAT_CNF):
 
     Use expanded() to get an equivalent plain CNF."""
 
+    # set if atomic sets renumbered the variables: original id -> signed new id
+    old2new = None
+
     def __init__(
         self, nv=None, comments=None, *args, xors=None, alternative_groups=None, **kwargs
     ):
@@ -144,15 +147,45 @@ class CNF(PySAT_CNF):
                     [-a, -b] for a, b in itertools.combinations(positives, 2)
                 )
 
-    def expanded(self):
-        """Equivalent plain CNF: pairwise "at most one" clauses for every
-        alternative group and 2^(n-1) clauses for every n-ary XOR. Can be
-        expensive, so only call when the full formula is really required."""
+    @classmethod
+    def _bare(cls, clauses, nv, comments=None, xors=None, alternative_groups=None):
+        """Constructs a CNF directly from already-prepared fields, none of
+        which are copied - hand over only fields you are not going to mutate
+        elsewhere afterward. Bypasses pysat's own deep-copying constructor and
+        our resort-on-ingest; for internal preprocessing code that already
+        built exactly the fields it wants (e.g. after filtering clauses)."""
 
-        clauses = [list(clause) for clause in self.clauses]
+        cnf = cls.__new__(cls)
+        PySAT_CNF.__init__(cnf)
+        cnf.nv = nv
+        cnf.clauses = clauses
+        cnf.comments = comments if comments is not None else []
+        cnf.xors = xors if xors is not None else []
+        cnf.alternative_groups = alternative_groups if alternative_groups is not None else []
+        cnf._var2names = None
+        cnf._names2var = None
+
+        return cnf
+
+    def plain_clauses(self):
+        """The clauses a plain SAT solver needs to see: self.clauses plus the
+        pairwise "at most one" clauses for every alternative group and the
+        2^(n-1) clauses for every n-ary XOR - equisatisfiable with, but not
+        equivalent to, the original (that needs the "at least one" clauses
+        too, already part of self.clauses - see the class docstring).
+
+        Returns self.clauses BY REFERENCE, not a copy, when there is nothing
+        to add (the common case: no alternative_groups, no xors) - safe as
+        long as the result is only read (handed to a solver), never mutated.
+        Only the alternative-group/xor-derived clauses are freshly built."""
+
+        if not self.alternative_groups and not self.xors:
+            return self.clauses
+
+        extra = []
 
         for group in self.alternative_groups:
-            clauses.extend(
+            extra.extend(
                 [-x, -y] for x, y in itertools.combinations(sorted(group), 2)
             )
 
@@ -165,12 +198,23 @@ class CNF(PySAT_CNF):
                 if (sum(1 for s in signs if s < 0) % 2 == 1) == odd:
                     continue
 
-                clauses.append([s * v for s, v in zip(signs, variables)])
+                extra.append([s * v for s, v in zip(signs, variables)])
 
-        cnf = CNF(from_clauses=clauses, nv=self.nv, comments=list(self.comments))
-        cnf.nv = self.nv
+        # self.clauses referenced, not copied - only extra is fresh. A
+        # caller that needs to mutate the result in place must copy it first.
+        return self.clauses + extra
 
-        return cnf
+    def expanded(self):
+        """Equivalent plain CNF (see plain_clauses()): a real CNF object, for
+        callers that need one (writing a file, handing it to code that reads
+        .nv/.comments/etc, or further processing it as a CNF). Returns self
+        when there is nothing to expand - do not mutate the result in place
+        without copying first in that case (see plain_clauses())."""
+
+        if not self.alternative_groups and not self.xors:
+            return self
+
+        return CNF._bare(self.plain_clauses(), self.nv, comments=list(self.comments))
 
     def _one_hot_lines(self):
         """The alternative groups as o-lines, as far as the clauses allow: a
@@ -434,47 +478,73 @@ class CNF(PySAT_CNF):
     def sanitize_variable_names(self):
         self.rebase([], escape_varnames=True)
 
-    def to_sxfm(self, file_out):
-        def safename(name):
-            # splot2model's lexer has no quoting/escaping: its `id` token is
-            # [a-zA-Z_0-9."+$/><-]*, so wrapping a name in quotes doesn't make
-            # it atomic - '"' is just another literal id character there.
-            # Any other character (e.g. "&", used as a separator when merging
-            # atomic-set variable names) instead ends the token early and
-            # splits the name into several unrelated/unknown features. So we
-            # replace unsafe characters instead of quoting them.
-            SAFE_CHARS = set(string.ascii_letters + string.digits + "._+$/><-")
-            return "".join(char if char in SAFE_CHARS else "_" for char in name)
+    def safe_names(self):
+        """Variable id -> name, restricted to characters the SXFM tools accept
+        and unique. Everything naming variables for them has to use this."""
 
-        features = self.var2names
+        # splot2model's lexer has no quoting/escaping: its `id` token is
+        # [a-zA-Z_0-9."+$/><-]*, so wrapping a name in quotes doesn't make
+        # it atomic - '"' is just another literal id character there.
+        # Any other character (e.g. "&", used as a separator when merging
+        # atomic-set variable names) instead ends the token early and
+        # splits the name into several unrelated/unknown features. So we
+        # replace unsafe characters instead of quoting them.
+        SAFE_CHARS = set(string.ascii_letters + string.digits + "._+$/><-")
+
+        names, taken = {}, set()
+
+        for var, name in sorted(self.var2names.items()):
+            name = "".join(char if char in SAFE_CHARS else "_" for char in name)
+
+            # e.g. "A&B" and "A_B" must stay two variables
+            while name in taken:
+                name = f"{name}_{var}"
+
+            names[var] = name
+            taken.add(name)
+
+        return names
+
+    def forced_true(self):
+        """The variables set by a positive unit clause"""
+
+        return [c[0] for c in self.clauses if len(c) == 1 and c[0] > 0]
+
+    def to_sxfm(self, file_out):
+        """Writes the CNF as SXFM feature model, returns the names used (see
+        safe_names). SXFM always selects the root, so a variable has to be
+        forced to true."""
+
+        names = self.safe_names()
         clauses = self.expanded().clauses
 
-        root_id = 1
-        for clause in clauses:
-            if len(clause) == 1:
-                root_id = abs(clause[0])        
+        forced = self.forced_true()
 
-        root_name = features[root_id]
-        child_ids = [vid for vid in sorted(features) if vid != root_id]
+        if not forced:
+            raise ValueError("SXFM needs a root: no unit clause forces a variable to true")
+
+        root_id = forced[-1]
+        root_name = names[root_id]
+        child_ids = [vid for vid in names if vid != root_id]
 
         lines = []
         lines.append('<?xml version="1.0" encoding="UTF-8" standalone="no"?>')
         lines.append('<feature_model name="foo">')
         lines.append("<feature_tree>")
-        lines.append(f":r {safename(root_name)} ({safename(root_name)})")
+        lines.append(f":r {root_name} ({root_name})")
         for var_id in child_ids:
-            name = features[var_id]
-            lines.append(f"\t:o {safename(name)} ({safename(name)})")
+            name = names[var_id]
+            lines.append(f"\t:o {name} ({name})")
         lines.append("</feature_tree>")
 
         lines.append("<constraints>")
         index = 1
         for clause in clauses:
-            if len(clause) == 1 and abs(clause[0]) == root_id:
+            if len(clause) == 1 and clause[0] == root_id:
                 continue  # already encoded as the root feature
             terms = []
             for lit in clause:
-                name = safename(features[abs(lit)])
+                name = names[abs(lit)]
                 terms.append(f"~{name}" if lit < 0 else name)
             lines.append(f"\tC{index}: {' or '.join(terms)}")
             index += 1
@@ -483,6 +553,8 @@ class CNF(PySAT_CNF):
 
         with open(file_out, "w+") as fp:
             fp.write("\n".join(lines))
+
+        return names
 
 
 def ensure_CNF2File(f, name="file_in"):

@@ -3,15 +3,45 @@ from pysat.solvers import Solver
 
 
 def compute_core_deads(cnf):
-    cnf = cnf.expanded()
 
+    found = set()
+
+    cores = set()
+    deads = set()
+
+    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
+        for x in range(1, cnf.nv + 1):
+
+            x_found = x in found
+            nx_found = -x in found
+
+            if x_found and nx_found:
+                continue
+
+            if not x_found:
+                if solver.solve(assumptions=[x]):
+                    found.update(solver.get_model())
+                else:
+                    solver.add_clause([-x])
+                    deads.add(x)
+
+            if not nx_found:
+                if solver.solve(assumptions=[-x]):
+                    found.update(solver.get_model())
+                else:
+                    solver.add_clause([x])
+                    cores.add(x)
+
+    return cores, deads
+
+def compute_core_deads2(cnf):
     poss = set()
     negs = set()
 
     cores = set()
     deads = set()
 
-    with Solver(bootstrap_with=cnf.clauses) as solver:
+    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
         solver.solve()
 
         config = solver.get_model()
@@ -50,9 +80,6 @@ def simplify_backbone(cnf):
 
 @ensure_File2CNF
 def simplify_yield_backbone(cnf):
-    # semantic rewrite: works on (and yields) the plain, expanded formula
-    cnf = cnf.expanded()
-
     truths, falses = compute_core_deads(cnf)
 
     if truths is None and falses is None:
@@ -79,7 +106,7 @@ def simplify_yield_backbone(cnf):
 
     clauses = clauses_good
 
-    for clause in cnf.clauses:
+    for clause in cnf.plain_clauses():
 
         satisfied = False
         nclause = []

@@ -9,6 +9,7 @@ from bdd.compilers import CUDD
 
 import config as CONFIG
 from util.plugins import Executable, HttpDependency, Install, Installable
+from util.result import describe_error
 from util.runner import via_subprocess
 
 from ..usampler import USampler
@@ -48,26 +49,35 @@ class DDDSampler(USampler, Installable, Executable):
         - intended to be called with USampler.sample
         """
         kc_time = None
+        old2new = None
         with NamedTemporaryFile(suffix=".dddmp") as tmp:
             if bdd_file is None:
 
                 tmpfile = tmp.name
 
-                out = CUDD.compile(
+                out = CUDD.best(
                     file_in,
                     tmpfile,
                     complement_edges=True,
                     save_varnames=True,
-                    best=True,
                 )
 
+                # raised errors end up in the SampleResult, see USampler.sample
+                if out.timeouted:
+                    raise TimeoutError("3dsampler: BDD compilation timed out")
+
+                if not out.success:
+                    error = describe_error(out.meta.get("error"))
+                    raise RuntimeError(f"3dsampler: BDD compilation failed: {error}")
+
                 kc_time = out.meta["times"]["time_kc"]
+                old2new = out.meta.get("old2new")
 
                 file_bdd = path.abspath(tmpfile)
             else:
                 file_bdd = path.abspath(bdd_file)
 
-            cmd = f"{EXE_PATH} {file_bdd} --size {size}{f'--seed {seed}' if seed is not None else ''}"
+            cmd = f"{EXE_PATH} {file_bdd} --size {size} {f'--seed {seed}' if seed is not None else ''}"
 
             call = via_subprocess(
                 cmd, **kwargs
@@ -75,6 +85,9 @@ class DDDSampler(USampler, Installable, Executable):
 
         if kc_time:
             call.times["time_kc"] = kc_time
+
+        # the sample is over the BDD's variables, see USampler.sample
+        call.old2new = old2new
 
         samples_raw = call.stdout
 

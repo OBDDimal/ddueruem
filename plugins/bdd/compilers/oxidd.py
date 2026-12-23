@@ -1,6 +1,6 @@
 import re
 import shutil
-from os import makedirs, path
+from os import makedirs, path, remove
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from climplicit import command
@@ -33,12 +33,50 @@ class OxiDD(BDD_Compiler, Installable, Executable):
     def supports_balanced_construction(cls):
         return True
 
+    # -----------------------------------------------------------------------------
+    # --best: replaces the --pre, --svo and compile stages of the build pipeline
+
+    @classmethod
+    def best_pre(cls, cnf, **kwargs):
+        cnf.sanitize_variable_names()
+
+        return cnf
+
+    @classmethod
+    def best_svo(cls, file_in, threads=1, timeout_dimagic=None, **kwargs):
+        """Runs Dimagic, its output supersedes the DIMACS file"""
+
+        with NamedTemporaryFile(suffix=".nnf", delete=False) as file_nnf:
+            pass
+
+        try:
+            call = Dimagic.run(
+                file_in,
+                file_out=file_nnf.name,
+                cmd=f"-p -o -v remince -c remince --threads {threads}",
+                for_oxidd=True,
+                timeout=timeout_dimagic,
+            )
+
+            if call.timed_out:
+                raise TimeoutError(f"Dimagic timed out after {timeout_dimagic}s")
+        except BaseException:
+            remove(file_nnf.name)
+            raise
+
+        return file_nnf.name
+
+    @classmethod
+    def best_compile(cls, file_in, file_out=None, **kwargs):
+        return cls._compile(file_in, file_out, **{**kwargs, "balanced": True})
+
+    # -----------------------------------------------------------------------------
+
     @classmethod
     @command(
         desc="CLI tool to build BDDs with OxiDD",
         descs={
             "balanced": "Process orders balanced",
-            "best": "Apply Dimagic from Dubslaff et al. (JSS'25)",
             "complement_edges": "Build and export with complement edges",
         },
         ignores=["file_in", "file_out"],
@@ -49,34 +87,12 @@ class OxiDD(BDD_Compiler, Installable, Executable):
         file_out=None,
         balanced=False,
         complement_edges=False,
-        best=False,
         timeout_dimagic: int = None,
         timeout_oxidd: int = None,
         soft=False,
         threads = 1,
         **kwargs,
     ):
-
-        if best:
-            with NamedTemporaryFile(suffix=".nnf") as file_nnf:
-                call_dimagic = Dimagic.run(
-                    file_in,
-                    file_out=file_nnf.name,
-                    cmd=f"-p -o -v remince -c remince --threads {threads}",
-                    for_oxidd=True,
-                    timeout=timeout_dimagic,
-                )
-
-                call = cls._compile(
-                    file_nnf.name,
-                    file_out,
-                    balanced=True,
-                    complement_edges=complement_edges,
-                )
-
-                call.add_time("time_pre", call_dimagic.get_time_total())
-
-                return call
 
         exe_path = path.join(CONFIG.TOOLS_DIR, STUB, EXE_NAME)
 

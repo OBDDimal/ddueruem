@@ -54,11 +54,47 @@ class BuDDy(BDD, Installable):
     # heuristic names below ("win3c", "win4c", ...) are CUDD-specific and do
     # not exist in BuDDy's DVO enum; that mapping still needs to be fixed up)
 
+    # -----------------------------------------------------------------------------
+    # --best: replaces the --pre, --svo and compile stages of the build pipeline
+
+    @classmethod
+    def best_pre(cls, cnf, no_groups=False, **kwargs):
+        if no_groups:
+            cnf = cnf.expanded()
+
+        if not (cnf.alternative_groups or cnf.xors):
+            # plain input: simplify and recover alternative groups
+            cnf, _, _ = preprocessing.simplify_yield_backbone(cnf)
+
+            if not no_groups:
+                cnf = preprocessing.identify_alt_groups(cnf)
+
+        if len(cnf.alternative_groups) + len(cnf.xors) < 20:
+            cnf = PMC.run(cnf)
+
+        return cnf
+
+    @classmethod
+    def best_svo(cls, file_in, **kwargs):
+        cnf = CNF(from_file=file_in)
+
+        if len(cnf.alternative_groups) + len(cnf.xors) < 20:
+            # Mince even with "bad" seed outperforms Force almost everytime
+            return Mince.run(cnf, seed=CONFIG.seed_or(42))
+
+        # the core / dead variables are the unit clauses left by best_pre
+        return ForceXG.run(cnf, use_rank=True)
+
+    @classmethod
+    def best_compile(cls, file_in, file_out=None, **kwargs):
+        return cls._compile(file_in, file_out, **{**kwargs, "dvo": "win3c"})
+
+    # -----------------------------------------------------------------------------
+
     @classmethod
     @command(
         desc="CLI tool to build BDDs with BuDDy",
         descs={
-            "best": 'Apply "ForceXG" strategy from Heß et al. (SPLC\'24)',
             "dvo": "Strategy for Dynamic Variable Ordering",
             "no_dvo_control": "Disable active DVO control from SPLC'24",
             "no_groups": "Do not exploit alternative groups / XORs of the CNF",
@@ -76,7 +112,6 @@ class BuDDy(BDD, Installable):
         file_out=None,
         order=None,
         dvo="win3c",
-        best=False,
         soft=False,
         no_dvo_control=False,
         no_groups=False,
@@ -87,132 +122,50 @@ class BuDDy(BDD, Installable):
     ):
 
         varnames = None
-        time_pre = None
-        if best:
-            tic()
+        if order is None:
             cnf = CNF(from_file=file_in)
+            order = cnf.get_order()
 
-            if save_varnames:
-                varnames = cnf.variables_by_name
+        if save_varnames:
+            cnf = CNF(from_file=file_in)
+            varnames = cnf.variables_by_name
 
-            constants = None
+        tic()
+        with BuDDy(order=order, dvo=dvo) as mgr:
+            cnf = CNF(from_file=file_in)
 
             if no_groups:
                 cnf = cnf.expanded()
 
-            if not (cnf.alternative_groups or cnf.xors):
-                # plain input: simplify and recover alternative groups
-                cnf, cores, deads = preprocessing.simplify_yield_backbone(cnf)
-                constants = cores.union(deads)
-
-                if not no_groups:
-                    cnf = preprocessing.identify_alt_groups(cnf)
-
-            n_groups = len(cnf.alternative_groups) + len(cnf.xors)
-
-            if n_groups < 20:
-
-                cnf = PMC.run(cnf)
-
-                # Mince even with "bad" seed outperforms Force almost everytime
-                order = Mince.run(cnf, seed = CONFIG.seed_or(42))
-                limit = 1 << 17
-                dvo = "win3c"
-
-            else:
-                order = ForceXG.run(
+            if balanced:
+                bdd = mgr.compile_balanced(
                     cnf,
-                    constants=constants,
-                    use_rank=True,
+                    progress=progress,
+                    soft_timeout=soft if soft else 0,
                 )
-                limit = 1 << 17
-                dvo = "win3c"
+            else:
+                bdd = mgr.compile_cnf(
+                    cnf,
+                    dvo_control=not no_dvo_control,
+                    dco=no_dvo_control,
+                    progress=progress,
+                    soft_timeout=soft if soft else 0,
+                )
 
-            time_pre = toc()
+            meta = mgr.get_last_meta()
 
-            tic()
-            # the balanced scheme has no equivalent of dvo_control's manual
-            # reorder-threshold management, so instead of disabling DVO
-            # outright, leave the library's own automatic reordering (dvo,
-            # as constructed above) in charge over the live nodes for the
-            # whole compile
-            with BuDDy(order=order, dvo=dvo, dvo_limit=limit) as mgr:
+            size = mgr.size(bdd)
+            time_kc = toc()
 
-                if balanced:
-                    bdd = mgr.compile_balanced(
-                        cnf,
-                        progress=progress,
-                        soft_timeout=soft if soft else 0,
-                    )
-                else:
-                    bdd = mgr.compile_cnf(
-                        cnf,
-                        dvo_control=not no_dvo_control,
-                        dco=no_dvo_control,
-                        progress=progress,
-                        soft_timeout=soft if soft else 0,
-                    )
-
-                meta = mgr.get_last_meta()
-
-                size = mgr.size(bdd)
-                time_kc = toc()
-
-                time_export = None
-                if file_out:
-                    tic()
-                    mgr.export_(
-                        bdd,
-                        file_out,
-                        varnames=varnames,
-                    )
-                    time_export = toc()
-        else:
-
-            if order is None:
-                cnf = CNF(from_file=file_in)
-                order = cnf.get_order()
-
-            if save_varnames:
-                cnf = CNF(from_file=file_in)
-                varnames = cnf.variables_by_name
-
-            tic()
-            with BuDDy(order=order, dvo=dvo) as mgr:
-                cnf = CNF(from_file=file_in)
-
-                if no_groups:
-                    cnf = cnf.expanded()
-
-                if balanced:
-                    bdd = mgr.compile_balanced(
-                        cnf,
-                        progress=progress,
-                        soft_timeout=soft if soft else 0,
-                    )
-                else:
-                    bdd = mgr.compile_cnf(
-                        cnf,
-                        dvo_control=not no_dvo_control,
-                        dco=no_dvo_control,
-                        progress=progress,
-                        soft_timeout=soft if soft else 0,
-                    )
-
-                meta = mgr.get_last_meta()
-
-                size = mgr.size(bdd)
-                time_kc = toc()
-
-                time_export = None
-                if file_out:
-                    tic()
-                    mgr.export_(
-                        bdd,
-                        file_out,
-                        varnames=varnames,
-                    )
-                    time_export = toc()
+            time_export = None
+            if file_out:
+                tic()
+                mgr.export_(
+                    bdd,
+                    file_out,
+                    varnames=varnames,
+                )
+                time_export = toc()
 
         remaining_clauses_file = None
         if meta.get("interrupted"):
@@ -222,7 +175,7 @@ class BuDDy(BDD, Installable):
                 cnf_remaining = CNF(from_clauses=remaining)
                 cnf_remaining.nv = len(order)
 
-                if varnames and not best:
+                if varnames:
                     cnf_remaining.comments = [
                         f"c {i} {name}" for i, name in enumerate(varnames, start=1)
                     ]
@@ -246,7 +199,6 @@ class BuDDy(BDD, Installable):
 
         return dict(
             size=size,
-            time_pre=time_pre,
             time_kc=time_kc,
             time_export=time_export,
             interrupted=meta.get("interrupted", False),
@@ -277,7 +229,7 @@ class BuDDy(BDD, Installable):
             # constant BDD: "0 0 <r>"
             _, _, r = header
             root_id = 2 if r else 1
-            n_vars = 0
+            n_vars = len(lines[-2].split())
             dddmp_nodes = []
             suppl_ids = []
             suppl_permids = []
@@ -622,6 +574,10 @@ class BuDDy(BDD, Installable):
 
     # -----------------------------------------------------------------------------
     # Binary Operations
+
+    def timed_out_(self, result):
+        # BuDDy has no soft timeout, and its nodes are ints: 0 is just False
+        return False
 
     def and_(self, lhs, rhs, free_factors=True):
         out = self._and(lhs, rhs)

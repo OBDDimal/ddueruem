@@ -13,8 +13,8 @@ _NODE_RE_5 = re.compile(
     r"(?P<nid>\d+)\s+(?P<aid>[TF\d]+)\s+(?P<varid>[T\d]+)\s+(?P<high>\d+)\s+(?P<low>[-]?\d+)"
 )
 _NODE_RE_4 = re.compile(r"(?P<nid>\d+)\s+(?P<varid>[TF\d]+)\s+(?P<high>\d+)\s+(?P<low>[-]?\d+)")
-_IDS_RE = re.compile(r"\.ids\s+(?P<ids>(\d+\s)+\d+)")
-_PERMIDS_RE = re.compile(r"\.permids\s+(?P<ids>(\d+\s)+\d+)")
+_IDS_RE = re.compile(r"\.ids(?P<ids>(\s+\d+)*)")
+_PERMIDS_RE = re.compile(r"\.permids(?P<ids>(\s+\d+)*)")
 _ROOTIDS_RE = re.compile(r"\.rootids\s+((?P<roots>([-]?\d+\s*)+))")
 _NVARS_RE = re.compile(r"\.nvars (?P<nvars>\d+)")
 
@@ -99,8 +99,8 @@ class ReadBDD:
             elif m := _NVARS_RE.match(line):
                 nvars = int(m["nvars"])
 
-        ids = [int(x) for x in re.split(r"\s+", ids)]
-        permids = [int(x) for x in re.split(r"\s+", permids)]
+        ids = [int(x) for x in ids.split()]
+        permids = [int(x) for x in permids.split()]
         order = [0] * (nvars)
 
         # order[dddmp varid] -> variable id (+1, since 0 is reserved below to mark
@@ -120,19 +120,23 @@ class ReadBDD:
             self.nodes = nodes
             self._uncomplement()
         else:
-            for i, node in enumerate(nodes):
-                nid, varid, high, low = node
+            # canonical ids are 0 (False) / 1 (True). dddmp lists the terminals
+            # in the order the export reaches them, so go by their value
+            new_ids = {}
+            canonical = [(0, 0, 0, 0), (1, 0, 0, 0)]
 
-                # high == low == 0 marks a terminal row; dddmp always lists the
-                # False terminal before the True terminal, so nid - 1 lands on the
-                # canonical ids 0 (False) / 1 (True) used everywhere in this class.
+            # children are listed before their parents
+            for nid, varid, high, low in nodes:
                 if high == 0 and low == 0:
-                    nodes[i] = (nid - 1, 0, 0, 0)
+                    new_ids[nid] = {"F": 0, "T": 1}.get(varid) if varid in ("F", "T") else int(varid)
                 else:
-                    nodes[i] = (nid - 1, order[int(varid)], high - 1, low - 1)
+                    new_ids[nid] = len(canonical)
+                    canonical.append(
+                        (len(canonical), order[int(varid)], new_ids[high], new_ids[low])
+                    )
 
-            self.roots = [root - 1 for root in roots]
-            self.nodes = nodes
+            self.roots = [new_ids[root] for root in roots]
+            self.nodes = canonical
 
     def _uncomplement(self):
         """Eliminate complement edges via BFS, producing a canonical two-terminal BDD.
@@ -921,7 +925,7 @@ class ReadBDD:
             if self._var2nodes is not None:
                 return self._var2nodes
 
-            var2nodes = {i: [] for i in range(0, max(self.order) + 1)}
+            var2nodes = {i: [] for i in range(0, max(self.order, default=0) + 1)}
 
             for node in self.nodes:
                 _, node_var, _, _ = node

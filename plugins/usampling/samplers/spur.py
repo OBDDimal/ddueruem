@@ -33,11 +33,11 @@ STUB = "spur"
 FULL = "Spur"
 
 EXE_NAME = "spur"
-URL_SPUR = "https://github.com/ZaydH/spur"
+URL_SPUR = "https://github.com/OBDDimal/spur"
 
 
 class Spur(USampler, Installable, Executable):
-    """Wraps the uniform sampler Spur (https://github.com/ZaydH/spur), with support for:
+    """Wraps the uniform sampler Spur (https://github.com/OBDDimal/spur), with support for:
     * Installing Spur [Installable]
     * Counting [Counter]
     * Uniform Sampling [USample]

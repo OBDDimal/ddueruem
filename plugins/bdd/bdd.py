@@ -359,13 +359,13 @@ class BDD(BDD_API):
                     lit_id = self.to_index(lit)
                     tmp = self.ithvar(lit_id) if lit > 0 else self.nithvar(lit_id)
 
-                    if not bool(tmp):
+                    if self.timed_out_(tmp):
                         interrupted = True
                         return None
 
                     agg = self.or_(agg, tmp) if agg is not None else tmp
 
-                    if not bool(agg):
+                    if self.timed_out_(agg):
                         interrupted = True
                         return None
 
@@ -406,7 +406,7 @@ class BDD(BDD_API):
 
                 out = self.and_(left, right)
 
-                if not bool(out):
+                if self.timed_out_(out):
                     interrupted = True
                     remaining_clauses.extend(clauses[lo:hi])
                     return None
@@ -516,7 +516,7 @@ class BDD(BDD_API):
                     else:
                         tmp = self.nithvar(lit_id)
 
-                    if not bool(tmp):
+                    if self.timed_out_(tmp):
                         interrupted = True
                         break
 
@@ -525,7 +525,7 @@ class BDD(BDD_API):
                     else:
                         agg = tmp
 
-                    if not bool(agg):
+                    if self.timed_out_(agg):
                         interrupted = True
                         break
 
@@ -537,7 +537,7 @@ class BDD(BDD_API):
                 else:
                     bdd = agg
 
-                if not bool(bdd):
+                if self.timed_out_(bdd):
                     interrupted = True
                     break
                 else:
@@ -704,6 +704,11 @@ class BDD(BDD_API):
             cli.say(formatting.check(), "compiled XORs")
 
         return bdd
+
+    def timed_out_(self, result):
+        """Whether an operation was cut off by the soft timeout, which leaves
+        no result behind. Libraries without one override this."""
+        return not bool(result)
 
     def controlled_dvo(self, bdd, clauses, i, roots, progress=None):
         """Overrides the DVO trigger mechanic of the library"""

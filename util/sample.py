@@ -117,6 +117,15 @@ def load_sample(file_sample, expand=False):
     return sample
 
 
+def expand_atomic_sets(sample, old2new):
+    """Translates configurations over atomic set variables back to the original
+    variables. old2new maps original id -> signed atomic set id."""
+    return [
+        {old for old, new in old2new.items() if (abs(new) in config) == (new > 0)}
+        for config in sample
+    ]
+
+
 def process_sample(sample, raw=False, verify_with=None, remove_duplicates=True):
     """process samples"""
 

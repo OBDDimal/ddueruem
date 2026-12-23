@@ -8,7 +8,7 @@ MAX_NAME_LENGTH = 64
 
 
 def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
-    cnf = cnf.expanded()
+    nv = cnf.nv
 
     cores = set()
     deads = set()
@@ -23,9 +23,9 @@ def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
     # finish on real feature models (e.g. automotive01).
     previous_cands = {}
 
-    with Solver(bootstrap_with=cnf.clauses) as solver:
+    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
 
-        for x in range(1, cnf.nv + 1):
+        for x in range(1, nv + 1):
             if x in decided:
                 continue
 
@@ -106,7 +106,7 @@ def compute_atomic_literal_sets(cnf, yield_core_dead=False):
     vice versa, i.e. x <-> -y.
     """
 
-    cnf = cnf.expanded()
+    nv = cnf.nv
 
     cores = set()
     deads = set()
@@ -114,9 +114,9 @@ def compute_atomic_literal_sets(cnf, yield_core_dead=False):
 
     atomic_literal_sets = []
 
-    with Solver(bootstrap_with=cnf.clauses) as solver:
+    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
 
-        for x in range(1, cnf.nv + 1):
+        for x in range(1, nv + 1):
             if x in decided:
                 continue
 
@@ -179,9 +179,7 @@ def compute_atomic_literal_sets(cnf, yield_core_dead=False):
 
 
 def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, crossover=True, literal_sets=False):
-    # semantic rewrite: works on (and yields) the plain, expanded formula
-    cnf = cnf.expanded()
-
+    # semantic rewrite: works on (and yields) the plain, expanded formula.
     compute = compute_atomic_literal_sets if literal_sets else compute_atomic_sets
 
     if literal_sets:
@@ -255,7 +253,7 @@ def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, cros
 
     cache.update([tuple(sorted(clause, key=abs)) for clause in clauses_new])
 
-    for clause in cnf.clauses:
+    for clause in cnf.plain_clauses():
 
         clause = set([old2new[abs(x)] if x > 0 else -old2new[abs(x)] for x in clause])
 

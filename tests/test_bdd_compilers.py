@@ -52,7 +52,7 @@ def test_complex_bdd_compilation(data, compiler):
     filepath, expected_ssat = data
 
     with NamedTemporaryFile(suffix=".dddmp") as file:
-        compiler.compile(filepath, file_out=file.name, best=True)
+        compiler.best(filepath, file_out=file.name)
         bdd = BDD(from_file=file.name)
 
         assert bdd.count_models() == expected_ssat

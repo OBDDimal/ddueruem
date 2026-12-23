@@ -2,13 +2,11 @@
 
 import re
 import shutil
-import subprocess
 from os import makedirs, path
 from signal import SIGINT, signal
 from tempfile import NamedTemporaryFile
 
 from bdd.compilers import CUDD, OxiDD
-from formats import CNF
 
 import config as CONFIG
 from util.plugins import (
@@ -19,6 +17,7 @@ from util.plugins import (
     LibraryDependency,
     ToolDependency,
 )
+from util.result import describe_error
 from util.runner import via_subprocess
 
 from ..usampler import USampler
@@ -71,34 +70,35 @@ class BDDSampler(USampler, Installable, Executable):
     ):
 
         kc_time = None
+        old2new = None
         with NamedTemporaryFile(suffix=".dddmp") as tmp:
             if bdd_file is None:
 
                 tmpfile = tmp.name
 
-                out = CUDD.compile(
+                out = CUDD.best(
                     file_in,
                     tmpfile,
                     complement_edges=True,
                     save_varnames=True,
-                    best=True
                 )
 
-                kc_time = out.meta["times"]["time_kc"]
+                # raised errors end up in the SampleResult, see USampler.sample
+                if out.timeouted:
+                    raise TimeoutError("BDDSampler: BDD compilation timed out")
 
                 if not out.success:
-                    if out.timeouted:
-                        raise subprocess.TimeoutExpired(
-                            "BDDSampler: BDD Compilation", timeout
-                        )
-                    else:
-                        raise out.meta["error"]
+                    error = describe_error(out.meta.get("error"))
+                    raise RuntimeError(f"BDDSampler: BDD compilation failed: {error}")
+
+                kc_time = out.meta["times"]["time_kc"]
+                old2new = out.meta.get("old2new")
 
                 file_bdd = path.abspath(tmpfile)
             else:
                 file_bdd = path.abspath(bdd_file)
 
-            cls.fix_dddmp(file_in, file_bdd)
+            cls.fix_dddmp(file_bdd)
 
             cmd = f"{EXE_PATH} {size} {file_bdd}"
 
@@ -108,6 +108,9 @@ class BDDSampler(USampler, Installable, Executable):
 
         if kc_time:
             call.times["time_kc"] = kc_time
+
+        # the sample is over the BDD's variables, see USampler.sample
+        call.old2new = old2new
 
         samples_raw = call.stdout
 
@@ -136,7 +139,27 @@ class BDDSampler(USampler, Installable, Executable):
         return configs
 
     @classmethod
-    def fix_dddmp(cls, file_in, file_dddmp):
+    def _varnames(cls, lines):
+        """All variable names by variable id, taken from the dddmp header: the
+        BDD's variables need not be those of the input, see atomic sets."""
+        header = {
+            line.split()[0]: line.split()[1:] for line in lines if line and line.startswith(".")
+        }
+
+        support = dict(
+            zip((int(x) for x in header[".ids"]), header[".suppvarnames"])
+        )
+
+        # names of variables outside the support are not tied to an id
+        others = (x for x in header[".orderedvarnames"] if x not in support.values())
+
+        return [
+            support[i] if i in support else next(others)
+            for i in range(int(header[".nvars"][0]))
+        ]
+
+    @classmethod
+    def fix_dddmp(cls, file_dddmp):
 
         with open(file_dddmp) as fp:
             lines = fp.readlines()
@@ -156,13 +179,7 @@ class BDDSampler(USampler, Installable, Executable):
                 lines[i] = None
 
             if line.startswith(".suppvarnames"):
-
-                cnf = CNF(from_file=file_in)
-
-                cnf.sanitize_variable_names()
-                varnames = cnf.variables_by_name
-
-                lines[i] = f".varnames {' '.join(varnames)}\n{line}"
+                lines[i] = f".varnames {' '.join(cls._varnames(lines))}\n{line}"
 
             if re.match(r"^\d+", line):
 

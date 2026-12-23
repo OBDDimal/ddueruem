@@ -62,10 +62,10 @@ def test_medium_sampling(sampler):
 def test_2wise_counting_easy(file_test):
 
     with NamedTemporaryFile(suffix=".dddmp") as ntf:
-        OxiDD.compile(file_test, file_out=ntf.name, complement_edges=False, best=True)
+        OxiDD.best(file_test, file_out=ntf.name, complement_edges=False)
         bdd = BDD(from_file=ntf.name)
 
-        CUDD.compile(file_test, file_out=ntf.name, complement_edges=False, best=True)
+        CUDD.best(file_test, file_out=ntf.name, complement_edges=False)
         bdd2 = BDD(from_file=ntf.name)
 
     count_bdd, _ = bdd.count_2wise()

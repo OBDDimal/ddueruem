@@ -56,7 +56,7 @@ def test_complex_bdd_compilation(data):
     for complement_edges in [False, True]:
 
         with NamedTemporaryFile(suffix=".dddmp") as file:
-            CUDD.compile(filepath, file_out=file.name, complement_edges = complement_edges, best=True)
+            CUDD.best(filepath, file_out=file.name, complement_edges = complement_edges)
             bdd = BDD(from_file=file.name)
 
             model_counts = bdd.count_models()
@@ -89,7 +89,7 @@ def test_complex_bdd_compilation_ase(data):
     assert set(order1) == set(order2)
 
     with NamedTemporaryFile(suffix=".dddmp") as file:
-        CUDD.compile(cnf, file.name, best=True)
+        CUDD.best(cnf, file.name)
         bdd = BDD(from_file=file.name)
         model_counts = bdd.count_models()
         assert model_counts == expected_ssat
@@ -158,7 +158,7 @@ def test_best_reads_structure_from_cnf(tmp_path):
     cnf_alt.to_file(file_in, dialect=True)
 
     with NamedTemporaryFile(suffix=".dddmp") as file:
-        CUDD.compile(file_in, file_out=file.name, best=True)
+        CUDD.best(file_in, file_out=file.name)
 
         assert BDD(from_file=file.name).count_models() == 97451212554676
 

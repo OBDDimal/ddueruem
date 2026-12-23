@@ -1,5 +1,7 @@
 import itertools
 
+from formats import CNF
+
 
 def identify_alt_groups(cnf, min_size=2):
     """Detects alternative groups in cnf.clauses and moves them to
@@ -10,8 +12,6 @@ def identify_alt_groups(cnf, min_size=2):
 
     Only the pairwise clauses of the group are dropped. Returns the resulting
     CNF (a copy, cnf itself is untouched). Groups are never merged."""
-
-    cnf = cnf.copy()
 
     clauses = [sorted(clause, key=abs) for clause in cnf.clauses]
 
@@ -34,12 +34,16 @@ def identify_alt_groups(cnf, min_size=2):
 
             consumed.update(pairs)
 
-    cnf.clauses = [clause for clause in clauses if tuple(clause) not in consumed]
-    cnf.alternative_groups = cnf.alternative_groups + sorted(
-        groups, key=len, reverse=True
+    # clauses was freshly built above (a copy of cnf.clauses); no need for
+    # cnf.copy()'s own separate copy of the original just to discard it
+    return CNF._bare(
+        clauses=[clause for clause in clauses if tuple(clause) not in consumed],
+        nv=cnf.nv,
+        comments=list(cnf.comments),
+        xors=list(cnf.xors),
+        alternative_groups=list(cnf.alternative_groups)
+        + sorted(groups, key=len, reverse=True),
     )
-
-    return cnf
 
 
 def merge_alt_groups(groups):

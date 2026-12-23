@@ -263,7 +263,7 @@ class FeatJar(Installable, Executable):
         #     cwd=path.join(src_dir, "formula-analysis-sat4j"),
         # )
 
-        via_subprocess("./gradlew assemble", cwd=path.join(src_dir, "all"))
+        via_subprocess("./gradlew assemble -Pfeatjar.gui=false", cwd=path.join(src_dir), debug = True)
 
         makedirs(path.join(CONFIG.TOOLS_DIR, STUB), exist_ok=True)
 

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from os import remove
 from tempfile import NamedTemporaryFile
 
 import config as CONFIG
@@ -118,56 +119,114 @@ class BDD_Compiler(ABC, Extendable):
             )
             return
 
-        if best and svo:
+        if best and (pre or svo):
             cli.say(
-                f'Note that {formatting.h("--best")} superseeds {formatting.h("--svo")} ',
+                f'Note that {formatting.h("--best")} superseeds {formatting.h("--pre")} and {formatting.h("--svo")}',
                 error=True,
             )
-            svo = None
+            pre = svo = None
 
-        time_pre = None
-        pre_tmp = None
-        if pre:
-            steps = pre.replace(",", " ").split()
-
-            tic()
-            cnf = preprocessing.apply_pre(steps, CNF(from_file=file_in))
-            time_pre = toc()
-
-            # alternative groups / xors found by pre survive in the dialect,
-            # for compilers without support (see supports_structure) they are
-            # expanded to plain clauses
-            pre_tmp = NamedTemporaryFile(suffix=".dimacs")
-            cnf.to_file(pre_tmp.name, dialect=cls.get_plugin(compiler).supports_structure())
-            file_in = pre_tmp.name
-
-        order = None
-        time_svo = None
-        if svo is not None:
-            tic()
-
-            order = SVO.get_plugin(svo).run(file_in)
-            time_svo = toc()
-
-        result = cls.get_plugin(compiler).compile(
+        result = cls.get_plugin(compiler)._pipeline(
             file_in,
             file_out=file_out,
-            order=order,
             best=best,
+            pre=pre.replace(",", " ").split() if pre else None,
+            svo=svo,
             timeout=timeout,
             **kwargs,
         )
 
-        if pre_tmp is not None:
-            pre_tmp.close()
-
         result.add_meta("compiler", compiler)
+
+        result.render()
+
+    @classmethod
+    @ensure_CNF2File
+    def best(cls, file_in, file_out=None, **kwargs):
+        """API entry for --best: preprocessing, ordering and compilation with
+        the compiler's best settings. file_in is a file name or a CNF."""
+
+        return cls._pipeline(file_in, file_out=file_out, best=True, **kwargs)
+
+    @classmethod
+    def _pipeline(
+        cls, file_in, file_out=None, best=False, pre=None, svo=None, order=None, **kwargs
+    ):
+        """pre -> svo -> compile. pre (a list of steps) and svo are replaced by
+        best_pre and best_svo if best is set. Returns the result of compile,
+        its time_pre covers pre and svo."""
+
+        time_pre = None
+        time_svo = None
+        pre_tmp = None
+        alternative_file = None
+        old2new = None
+
+        source = file_in
+
+        try:
+            if best or pre:
+                tic()
+                cnf = CNF(from_file=file_in)
+
+                if best:
+                    cnf = cls.best_pre(cnf, **kwargs)
+                    old2new = cnf.old2new
+                else:
+                    cnf = preprocessing.apply_pre(pre, cnf)
+
+                time_pre = toc()
+
+                # alternative groups / xors found by pre survive in the dialect,
+                # for compilers without support (see supports_structure) they
+                # are expanded to plain clauses
+                pre_tmp = NamedTemporaryFile(suffix=".dimacs")
+                cnf.to_file(pre_tmp.name, dialect=cls.supports_structure())
+                file_in = pre_tmp.name
+
+            if best or svo is not None:
+                tic()
+
+                if best:
+                    order = cls.best_svo(file_in, **kwargs)
+
+                    # a path instead of an order: a file superseding the DIMACS
+                    if isinstance(order, str):
+                        alternative_file, order = order, None
+                else:
+                    order = SVO.get_plugin(svo).run(file_in)
+
+                time_svo = toc()
+
+            result = cls.compile(
+                file_in,
+                file_out=file_out,
+                order=order,
+                best=best,
+                alternative_file=alternative_file,
+                **kwargs,
+            )
+        except TimeoutError as e:
+            return BDDResult(success=False, timeout=True, file_in=source, error=e)
+        except Exception as e:
+            return BDDResult(success=False, timeout=False, file_in=source, error=e)
+        finally:
+            if alternative_file is not None:
+                remove(alternative_file)
+
+            if pre_tmp is not None:
+                pre_tmp.close()
 
         pre_time_total = sum(t for t in (time_pre, time_svo) if t) or None
         if pre_time_total is not None:
             result.add_time("time_pre", pre_time_total)
 
-        result.render()
+        # the BDD is over the renumbered variables, undoing that is up to the
+        # caller, see ReadBDD.undo_atomic_sets and expand_atomic_sets
+        if old2new is not None:
+            result.meta["old2new"] = old2new
+
+        return result
 
     @classmethod
     @ensure_CNF2File
@@ -180,12 +239,11 @@ class BDD_Compiler(ABC, Extendable):
         timeout=None,
         soft=False,
         balanced=False,
+        alternative_file=None,
         **kwargs,
     ):
-        """meta function for BDD compilation"""
-
-        if not cls.check():
-            raise Exception(f"{cls.__name__} is not installed, aborting")
+        """meta function for BDD compilation. alternative_file is handed to the
+        compiler in place of the DIMACS file, file_in may then be None."""
 
         if soft and cls.supports_soft_timeout():
             if timeout:
@@ -215,19 +273,25 @@ class BDD_Compiler(ABC, Extendable):
             balanced = False
 
         try:
-            with NamedTemporaryFile(suffix=".dimacs") as ntf:
-                file_tmp = ntf.name
+            if not cls.check():
+                raise Exception(f"{cls.__name__} is not installed, aborting")
 
-                cnf = CNF(from_file=file_in)
-                cnf.sanitize_variable_names()
-                dialect = cls.supports_structure()
-                if order is not None:
-                    cnf.save_with_order(file_tmp, order, align_clauses=True, dialect=dialect)
+            with NamedTemporaryFile(suffix=".dimacs") as ntf:
+                if alternative_file is None:
+                    file_tmp = ntf.name
+
+                    cnf = CNF(from_file=file_in)
+                    cnf.sanitize_variable_names()
+                    dialect = cls.supports_structure()
+                    if order is not None:
+                        cnf.save_with_order(file_tmp, order, align_clauses=True, dialect=dialect)
+                    else:
+                        cnf.to_file(file_tmp, dialect=dialect)
                 else:
-                    cnf.to_file(file_tmp, dialect=dialect)
+                    file_tmp = alternative_file
 
                 call = with_timeout(
-                    cls._compile,
+                    cls.best_compile if best else cls._compile,
                     file_tmp,
                     file_out,
                     order=order,
@@ -260,6 +324,20 @@ class BDD_Compiler(ABC, Extendable):
             return BDDResult(success=False, timeout=True, file_in=file_in, error=e)
         except Exception as e:
             return BDDResult(success=False, timeout=False, file_in=file_in, error=e)
+
+    # the stages of --best / best(), by default a plain compilation
+
+    @classmethod
+    def best_pre(cls, cnf, **kwargs):
+        return cnf
+
+    @classmethod
+    def best_svo(cls, file_in, **kwargs):
+        return None
+
+    @classmethod
+    def best_compile(cls, file_in, file_out=None, **kwargs):
+        return cls._compile(file_in, file_out, **kwargs)
 
     @classmethod
     @abstractmethod

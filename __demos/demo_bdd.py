@@ -16,13 +16,13 @@ if __name__ == "__main__":
 
     # Just compile and export to dddmp using CUDD and our strategy from SPLC'23 (https://dl.acm.org/doi/abs/10.1145/3646548.3672598):
     print("ForceXG + CUDD:")
-    result = CUDD.compile(filepath, "automotive01.dimacs-cudd.dddmp", best=True)
+    result = CUDD.best(filepath, "automotive01.dimacs-cudd.dddmp")
     result.render()
 
     # # Just compile and export to dddmp using OxiDD and Dubslaff et al.'s strategy from JSS'25 (https://www.sciencedirect.com/science/article/pii/S0164121225002353):
     print()
     print("Dimagic + OxiDD:")
-    result = OxiDD.compile(filepath, "automotive01.dimacs-oxidd.dddmp", best=True)
+    result = OxiDD.best(filepath, "automotive01.dimacs-oxidd.dddmp")
     result.render()
 
     # ---------------------------------------------------------------------------------------------

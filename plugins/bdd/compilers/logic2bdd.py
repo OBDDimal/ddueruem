@@ -68,22 +68,35 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
         with tempfile.TemporaryDirectory(delete = False) as workpath:
 
             filepath = path.join(workpath, file_sxfm)
-            cnf.to_sxfm(filepath)
-
-            call_splot2model = via_subprocess(f'{splot2model} {"-use-XOR" if use_xor else ""} {filepath}')
-
             varfile = path.join(workpath, f'{fileprefix}.var')
             expfile = path.join(workpath, f'{fileprefix}.exp')
 
-            if order:
-                var2names = cnf.var2names
+            time_splot2model = None
+            if cnf.forced_true():
+                names = cnf.to_sxfm(filepath)
+
+                call_splot2model = via_subprocess(f'{splot2model} {"-use-XOR" if use_xor else ""} {filepath}')
+                time_splot2model = call_splot2model.get_time_total()
+            else:
+                # no variable can serve as SXFM root, so write what
+                # splot2model would produce ourselves
+                names = cnf.safe_names()
+
                 with open(varfile, "w+") as fp:
-                    fp.write(" ".join([var2names[var] for var in order]))
+                    fp.write(" ".join(names.values()))
+
+                with open(expfile, "w+") as fp:
+                    for clause in cnf.clauses:
+                        fp.write(" or ".join(f"not {names[-x]}" if x < 0 else names[x] for x in clause) + "\n")
+
+            if order:
+                with open(varfile, "w+") as fp:
+                    fp.write(" ".join([names[var] for var in order]))
  
             # from
             # https://github.com/davidfa71/Extending-Logic/blob/master/runSPLOT.sh
             call = via_subprocess(f'{logic2bdd} -line-length 70 -min-nodes 100000 -constraint-reorder minspan -base {filepath} -cudd {dvo} -no-static-comp {varfile} {expfile}', env=dict(LD_LIBRARY_PATH=path.dirname(lib)))
-            call.add_time("time_pre", call_splot2model.get_time_total())
+            call.add_time("time_pre", time_splot2model)
 
             file_tmp = path.join(workpath, f'{fileprefix}.xml.dddmp')
 

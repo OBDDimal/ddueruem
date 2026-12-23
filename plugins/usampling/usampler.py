@@ -12,7 +12,12 @@ from util.cli import cli, formatting
 from util.exceptions import UnexpectedStatuscodeException
 from util.plugins import Extendable
 from util.runner import with_timeout
-from util.sample import SampleResult, load_sample, store_sample
+from util.sample import (
+    SampleResult,
+    expand_atomic_sets,
+    load_sample,
+    store_sample,
+)
 
 
 @tool("usample", desc="CLI interface for uniform sampling")
@@ -105,6 +110,10 @@ class USampler(ABC, Extendable):
                 )
 
                 sample = cls.format_uniform(file_in, file_temp.name)
+
+                if old2new := getattr(call, "old2new", None):
+                    sample = expand_atomic_sets(sample, old2new)
+
                 file_store = file_out if file_out else file_temp.name
 
                 stats = store_sample(file_in, sample, file_store, **kwargs)
