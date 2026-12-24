@@ -11,6 +11,19 @@ so that dependent variables end up close together in the resulting order.
 The feature hierarchy is recovered from the input CNF via uvllang's
 DIMACS-to-UVL recovery (any2uvl), using its generated "F<var>" feature
 names to map back onto the original variable ids.
+
+Departures from the paper, so results are not comparable with its tables:
+
+- The paper orders the model's own feature tree. Here the input is always
+  reduced to CNF and the tree is reconstructed by any2uvl (by default with its
+  optimize pass), so it can differ from the original, even for UVL input.
+- The paper's experiments remove mandatory features before ordering. Here
+  they are kept.
+
+A former "precl-best" (not in the paper) picked between the two orders by
+formula span, which is a weak stand-in for BDD size, and was removed.
+
+TODO: revisit once the next uvllang version is released.
 """
 
 import contextlib
@@ -308,28 +321,5 @@ class PreCLMinSpan(SVO):
         return _run_precl(args, "minspan", optimize=optimize)
 
 
-class PreCLBest(SVO):
-    """Runs both Pre-CL-Size and Pre-CL-MinSpan on the same recovered
-    hierarchy and keeps whichever produces the smaller formula span --
-    both are cheap enough (milliseconds) that trying both is worthwhile."""
-
-    @classmethod
-    def run(cls, *args, optimize=True, **kwargs):
-        _, clauses, nv = svo.args_triage(*args)
-
-        hierarchy = _recover_hierarchy(clauses, nv, optimize=optimize)
-
-        best_order, best_span = None, None
-        for strategy in ("size", "minspan"):
-            order = _order_from_hierarchy(hierarchy, strategy, nv)
-            span = svo.compute_span(clauses, order)
-
-            if best_span is None or span < best_span:
-                best_order, best_span = order, span
-
-        return best_order
-
-
 SVO.register_plugin(PreCLSize, "precl-size")
 SVO.register_plugin(PreCLMinSpan, "precl-minspan")
-SVO.register_plugin(PreCLBest, "precl-best")
