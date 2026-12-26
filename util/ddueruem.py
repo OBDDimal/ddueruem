@@ -7,6 +7,7 @@ To run tool:
 > ddueruem run tool --help"""
 
 import frameworks
+import counting
 import preprocessing
 import misc
 
@@ -32,6 +33,7 @@ class DDUERUEM:
         stub2plugin.update(BDD_Compiler.get_plugins_dict())
         stub2plugin.update(preprocessing.get_plugins_dict())
         stub2plugin.update(frameworks.get_plugins_dict())
+        stub2plugin.update(counting.Counter.get_plugins_dict())
         stub2plugin.update(misc.get_plugins_dict())
 
         if tool := stub2plugin.get(stub.strip().lower()):

@@ -42,6 +42,17 @@ class D4(Installable, Executable):
 
     
     @classmethod
+    def total_features(cls, file_in):
+        """Number of variables from the DIMACS header (d4 drops variables that occur in no clause)"""
+
+        with open(file_in, "r", encoding="utf-8") as fp:
+            for line in fp:
+                if line.startswith("p cnf"):
+                    return int(line.split()[2])
+
+        raise ValueError(f"{file_in} has no DIMACS header.")
+
+    @classmethod
     def cnf2ddnnf(cls, file_in, file_nnf=None, **kwargs):
         return cls.run_d4(file_in, file_nnf, **kwargs)
 

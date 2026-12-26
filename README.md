@@ -44,6 +44,12 @@ Furthermore, _ddueruem_ exposes a unified API for these categories (and also Mod
 * [Spur](https://github.com/ZaydH/spur)
 * [Unigen](https://github.com/meelgroup/unigen)
 
+### Model Counting (`plugins/counting`)
+
+* ddnnife (see [Frameworks](#frameworks))
+* [FastFMC](https://github.com/ShuangyuLyu/FastFMC) (`ddnnife` fork with faster counting)
+* [Spur](https://github.com/ZaydH/spur)
+
 ### T-Wise Sampling (`plugin/tsample`)
 
 * ddnnife (see [Frameworks](#frameworks))
