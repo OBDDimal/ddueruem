@@ -21,8 +21,8 @@ def test_counter(counter):
 
 
 def _test_counter(counter):
-    counter.count("__examples/sandwich.dimacs") == 2808
-    counter.count(
+    assert counter.count("__examples/sandwich.dimacs") == 2808
+    assert counter.count(
         "__examples/busybox.dimacs"
     ) == 2061138519356781760670618805653750167349287991336595876373542198990734653489713239449032049664199494301454199336000050382457451123894821886472278234849758979132037884598159833615564800000000000000000000
 

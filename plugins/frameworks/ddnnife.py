@@ -3,7 +3,6 @@ import shutil
 from os import chmod, makedirs, path
 from tempfile import NamedTemporaryFile
 
-from formats import CNF
 
 import config as CONFIG
 from frameworks import D4
@@ -43,9 +42,11 @@ class DDNNIFE(Installable, Executable):
             if file_in and not file_in.endswith(".nnf"):
                 call1 = D4.cnf2ddnnf(file_in, file_nnf=ntf.name, **kwargs)
                 file_tmp = ntf.name
+                total_features = D4.total_features(file_in)
             else:
                 call1 = None
                 file_tmp = file_in
+                total_features = None
 
             exe = path.join(CONFIG.TOOLS_DIR, STUB, EXE_NAME)
             call_cmd = (
@@ -53,6 +54,7 @@ class DDNNIFE(Installable, Executable):
                 f'{f" --input {file_tmp}" if file_tmp is not None else ""}'
                 f'{f" --output {file_out}" if file_out is not None else ""}'
                 f'{f" --save-ddnnf {file_nnf}" if file_nnf is not None else ""}'
+                f'{f" --total-features {total_features}" if total_features is not None else ""}'
                 f'{f" {cmd}" if cmd is not None else ""}'
             )
 
@@ -64,7 +66,6 @@ class DDNNIFE(Installable, Executable):
         return call
 
     # Uniform Sampling
-
 
     @classmethod
     def _sample_uniform(cls, file_in, file_out, size, seed=None, **kwargs):
@@ -95,14 +96,8 @@ class DDNNIFE(Installable, Executable):
 
     @classmethod
     def _sample_twise(cls, file_in, file_out, t=2, **kwargs):
-        # Workaround for https://github.com/SoftVarE-Group/d-dnnf-reasoner/issues/87
-
-        cnf = CNF(from_file=file_in)
-        print(cnf.nv)
-        return cls.run_ddnnife(
-            file_in, file_out, cmd=f"--total-features {cnf.nv} t-wise -t {t}", **kwargs
-        )
-        # return cls.run_ddnnife(file_in, file_out, cmd = f"t-wise -t {t}", **kwargs)
+        # --total-features is passed by run_ddnnife, see https://github.com/SoftVarE-Group/d-dnnf-reasoner/issues/87
+        return cls.run_ddnnife(file_in, file_out, cmd=f"t-wise -t {t}", **kwargs)
 
     @classmethod
     def format_twise(cls, *args, **kwargs):
