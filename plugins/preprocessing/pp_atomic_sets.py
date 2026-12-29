@@ -1,88 +1,112 @@
-from copy import copy
+import random
 
 from formats import CNF
 from pysat.solvers import Solver
 
-# merged variables are named by joining their names, unless this gets too long
-MAX_NAME_LENGTH = 64
+from .pp_backbone import compute_core_deads
 
 
-def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
-    nv = cnf.nv
+def _split(group, model):
+    """Splits a group of literals into those true and false in model"""
 
-    cores = set()
-    deads = set()
-    decided = set()
+    true = [x for x in group if x in model]
+    false = [x for x in group if x not in model]
 
+    return [g for g in (true, false) if len(g) > 1]
+
+
+def compute_atomic_sets(cnf, yield_core_dead=False, literal_sets=False):
+    """Atomic sets by refining groups of variables with solutions.
+
+    A group holds literals that have the same value in all solutions seen so
+    far. Initially these are the variables true and the variables false in one
+    solution, every further solution splits the groups whose members it tells
+    apart. A group is final once no solution tells its members apart, which is
+    two checks (first literal true and one of the others false, and vice
+    versa) that are both unsatisfiable. Each check that is satisfiable yields a
+    solution and thereby splits groups, so there are about as many SAT calls
+    as it takes to split the groups, plus two per atomic set.
+
+    Phases (the value the solver tries first for a variable) are set at random
+    after every solution, so that it differs from the previous ones in about half
+    of the variables and groups split quickly. Phases that aim at splitting
+    (first literal of every group true, the others false) were up to 30x slower.
+
+    With literal_sets, a variable enters as the literal that is true in the
+    first solution, so that x <-> -y is found as well.
+    """
+
+    rng = random.Random(0)
+    cores, deads = compute_core_deads(cnf)
+    # an unsatisfiable cnf makes everything both, count it as dead only
+    cores = cores.difference(deads)
+    decided = cores.union(deads)
+    open_variables = [x for x in range(1, cnf.nv + 1) if x not in decided]
     atomic_sets = []
 
-    # NOT optional: previous_cands[y] holds the candidate set of an earlier
-    # variable that y was a candidate of. Every variable equivalent to y must
-    # also be in that set, so intersecting shrinks the candidates (and thereby
-    # the number of SAT calls) for later variables. Without it this does not
-    # finish on real feature models (e.g. automotive01).
-    previous_cands = {}
-
     with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
+        for x in cores:
+            solver.add_clause([x])
+        for x in deads:
+            solver.add_clause([-x])
 
-        for x in range(1, nv + 1):
-            if x in decided:
-                continue
+        if open_variables:
+            solver.solve()
+            model = set(solver.get_model())
 
-            aset = set([x])
+            # variables that occur in no clause are free and have no model value
+            free = {x for x in open_variables if x > solver.nof_vars()}
+            literals = [
+                (x if x in model or not literal_sets else -x)
+                for x in open_variables
+                if x not in free
+            ]
 
-            if solver.solve(assumptions=[x]):
-                config1 = solver.get_model()
+            pending = _split(literals, literals if literal_sets else model)
+            final = []
+            selector = max(solver.nof_vars(), cnf.nv)
 
-                if solver.solve(assumptions=[-x]):
-                    config2 = {-y for y in solver.get_model() if y < 0}
+            def randomize(groups):
+                solver.set_phases(
+                    [x if rng.random() < 0.5 else -x for g in groups for x in g]
+                )
 
-                    if x in previous_cands:
-                        cands = (
-                            previous_cands[x]
-                            .intersection(config2)
-                            .intersection(config1)
-                            .difference(decided)
-                        )
-                    else:
-                        cands = config2.intersection(config1).difference(decided)
-                else:
-                    cores.add(x)
-                    decided.add(x)
-                    continue
-            else:
-                deads.add(x)
-                decided.add(x)
-                continue
+            randomize(pending)
 
-            cands_keep = copy(cands)
-            cands = {y for y in cands if y > x}
+            while pending:
+                group = pending.pop()
+                first, others = group[0], group[1:]
 
-            while cands:
-                y = cands.pop()
-
-                if not solver.solve([x, -y]):
-                    if not solver.solve([-x, y]):
-                        aset.add(y)
-                    else:
-                        cands = cands.difference(solver.get_model())
-                else:
-                    cands = cands.difference(
-                        {abs(u) for u in solver.get_model() if u < 0}
+                # first and other differ: (first and one other false) or (not first and one other true)
+                for first_value in (first, -first):
+                    selector += 1
+                    solver.add_clause(
+                        [(-x if first_value == first else x) for x in others] + [-selector]
                     )
+                    if solver.solve(assumptions=[selector, first_value]):
+                        model = set(solver.get_model())
+                        solver.add_clause([-selector])
 
-            decided.update({abs(y) for y in aset})
+                        pending = [h for g in pending for h in _split(g, model)]
+                        pending += _split(group, model)
+                        randomize(pending)
+                        break
 
-            cands_keep = cands_keep.difference(decided)
-
-            for y in cands_keep:
-                if y in previous_cands:
-                    previous_cands[y] = cands_keep.intersection(previous_cands[y])
+                    solver.add_clause([-selector])
                 else:
-                    previous_cands[y] = cands_keep
+                    # proven: all equivalent, tell the solver
+                    for x in others:
+                        solver.add_clause([-first, x])
+                        solver.add_clause([first, -x])
 
-            if len(aset) > 1:
-                atomic_sets.append(aset)
+                    final.append(group)
+
+            for group in final:
+                # smallest variable positive, the others as equivalent to it
+                sign = 1 if min(group, key=abs) > 0 else -1
+                group = {sign * x for x in group}
+
+                atomic_sets.append(group)
 
         if len(cores) > 1:
             atomic_sets.append(cores)
@@ -92,102 +116,22 @@ def compute_atomic_sets(cnf, yield_core_dead=False, crossover=False):
 
     if yield_core_dead:
         return atomic_sets, cores, deads
-    else:
-        return atomic_sets
+
+    return atomic_sets
 
 
 def compute_atomic_literal_sets(cnf, yield_core_dead=False):
-    """Computes atomic literal sets: a, b (signed literals) end up in the
-    same set if they are logically equivalent, i.e. a <-> b.
+    """Atomic literal sets: signed literals end up in the same set if they are
+    equivalent, so this finds x <-> -y as well as x <-> y."""
 
-    This subsumes atomic sets (which only ever relate same-signed literals,
-    i.e. x <-> y) and additionally captures anti-correlation: x and y are
-    also merged (as x and -y) if y is always false whenever x is true and
-    vice versa, i.e. x <-> -y.
-    """
-
-    nv = cnf.nv
-
-    cores = set()
-    deads = set()
-    decided = set()
-
-    atomic_literal_sets = []
-
-    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
-
-        for x in range(1, nv + 1):
-            if x in decided:
-                continue
-
-            aset = {x}
-
-            if solver.solve(assumptions=[x]):
-                config1 = set(solver.get_model())
-
-                if solver.solve(assumptions=[-x]):
-                    config2 = set(solver.get_model())
-                else:
-                    cores.add(x)
-                    decided.add(x)
-                    continue
-            else:
-                deads.add(x)
-                decided.add(x)
-                continue
-
-            # candidate literals: true alongside x, false alongside -x in
-            # these two witnessing models (whichever polarity that takes)
-            cands = {
-                l
-                for l in config1
-                if abs(l) != x and abs(l) not in decided and -l in config2
-            }
-
-            # only test each unordered pair once: the reverse direction is
-            # covered when the smaller-indexed variable was itself x
-            cands = {l for l in cands if abs(l) > x}
-
-            while cands:
-                l = cands.pop()
-
-                if not solver.solve([x, -l]):
-                    if not solver.solve([-x, l]):
-                        aset.add(l)
-                    else:
-                        model = set(solver.get_model())
-                        cands = {c for c in cands if c not in model}
-                else:
-                    model = set(solver.get_model())
-                    cands = {c for c in cands if c in model}
-
-            decided.update({abs(l) for l in aset})
-
-            if len(aset) > 1:
-                atomic_literal_sets.append(aset)
-
-        if len(cores) > 1:
-            atomic_literal_sets.append(cores)
-
-        if len(deads) > 1:
-            atomic_literal_sets.append(deads)
-
-    if yield_core_dead:
-        return atomic_literal_sets, cores, deads
-    else:
-        return atomic_literal_sets
+    return compute_atomic_sets(cnf, yield_core_dead, literal_sets=True)
 
 
-def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, crossover=True, literal_sets=False):
+def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, literal_sets=False):
     # semantic rewrite: works on (and yields) the plain, expanded formula.
-    compute = compute_atomic_literal_sets if literal_sets else compute_atomic_sets
-
-    if literal_sets:
-        atomic_sets, cores, deads = compute(cnf, yield_core_dead=True)
-    else:
-        atomic_sets, cores, deads = compute(
-            cnf, yield_core_dead=True, crossover=crossover
-        )
+    atomic_sets, cores, deads = compute_atomic_sets(
+        cnf, yield_core_dead=True, literal_sets=literal_sets
+    )
 
     atomic_sets = sorted(atomic_sets, key=len)
 
@@ -283,22 +227,17 @@ def simplify_atomic_sets(cnf, yield_core_dead=False, yield_old2new = False, cros
             clauses_new.append(nclause)
             cache.add(key)
 
-    comments = []
-    if cnf.var2names:
-        new2old = {}
+    # name merged variables after the old ones, e.g. "v3_v7_-v12": -v12 is
+    # the negation of variable 12, which is equivalent to the new variable
+    new2old = {}
 
-        for k, v in old2new.items():
-            new2old.setdefault(abs(v), []).append(k)
+    for k, v in old2new.items():
+        new2old.setdefault(abs(v), []).append((k, v < 0))
 
-        for i in range(1, current):
-            names = [cnf.var2names[k] for k in sorted(new2old[i])]
-            name = "_&_".join(names)
-
-            if len(name) > MAX_NAME_LENGTH:
-                # fall back to the original variable ids
-                name = "vars_" + "_".join(str(k) for k in sorted(new2old[i]))
-
-            comments.append(f"c {i} {name}")
+    comments = [
+        f"c {i} {'_'.join(('-' if negated else '') + f'v{k}' for k, negated in sorted(new2old[i]))}"
+        for i in range(1, current)
+    ]
 
     cnf2 = CNF(from_clauses=clauses_new, nv=current - 1, comments=comments)
 

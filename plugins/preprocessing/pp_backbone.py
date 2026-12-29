@@ -2,73 +2,47 @@ from formats import CNF, ensure_File2CNF
 from pysat.solvers import Solver
 
 
-def compute_core_deads(cnf):
+def compute_core_deads(cnf, solver_name="m22"):
+    """Core and dead variables of cnf, as (cores, deads).
 
-    found = set()
+    Candidates are the literals true in every solution found so far, the
+    core/dead literals are a subset. Each round asks for a solution that
+    falsifies at least one candidate and drops the candidates it falsifies.
+    If there is none, the remaining candidates are the result.
 
-    cores = set()
-    deads = set()
+    "Falsify one candidate" is the clause (-c1 or ... or -ck). A solver cannot
+    delete clauses, and this one changes every round, so it gets a fresh
+    selector variable s: (-c1 or ... or -ck or -s). It only constrains the
+    solver while s is assumed, afterwards the unit clause (-s) satisfies it.
 
-    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
-        for x in range(1, cnf.nv + 1):
+    Phases are the value a solver tries first when it branches on a variable,
+    by default the one from the last solution. Setting them to the negation of
+    the candidates makes it try to falsify all at once, so each solution drops
+    many candidates instead of repeating the last one.
+    """
 
-            x_found = x in found
-            nx_found = -x in found
+    with Solver(name=solver_name, bootstrap_with=cnf.plain_clauses()) as solver:
+        if not solver.solve():
+            everything = set(range(1, cnf.nv + 1))
+            return everything, set(everything)
 
-            if x_found and nx_found:
-                continue
+        candidates = {x for x in solver.get_model() if abs(x) <= cnf.nv}
+        selector = max(solver.nof_vars(), cnf.nv)
 
-            if not x_found:
-                if solver.solve(assumptions=[x]):
-                    found.update(solver.get_model())
-                else:
-                    solver.add_clause([-x])
-                    deads.add(x)
+        while candidates:
+            selector += 1
 
-            if not nx_found:
-                if solver.solve(assumptions=[-x]):
-                    found.update(solver.get_model())
-                else:
-                    solver.add_clause([x])
-                    cores.add(x)
+            solver.add_clause([-x for x in candidates] + [-selector])
+            solver.set_phases([-x for x in candidates])
 
-    return cores, deads
-
-def compute_core_deads2(cnf):
-    poss = set()
-    negs = set()
-
-    cores = set()
-    deads = set()
-
-    with Solver(bootstrap_with=cnf.plain_clauses()) as solver:
-        solver.solve()
-
-        config = solver.get_model()
-
-        poss = {x for x in config if x > 0}
-        negs = {abs(x) for x in config if x < 0}
-
-        while poss:
-            x = poss.pop()
-
-            if solver.solve(assumptions=[-x]):
-                config = solver.get_model()
-                poss = poss.difference({abs(x) for x in config if x < 0})
-                negs = negs.difference(config)
+            if solver.solve(assumptions=[selector]):
+                # read the model first, adding clauses invalidates it in some solvers
+                candidates.intersection_update(solver.get_model())
+                solver.add_clause([-selector])
             else:
-                cores.add(x)
+                break
 
-        while negs:
-            x = negs.pop()
-
-            if solver.solve(assumptions=[x]):
-                config = solver.get_model()
-                negs = negs.difference(config)
-            else:
-                deads.add(x)
-
-    return cores, deads
+    return {x for x in candidates if x > 0}, {-x for x in candidates if x < 0}
 
 
 @ensure_File2CNF
@@ -81,12 +55,6 @@ def simplify_backbone(cnf):
 @ensure_File2CNF
 def simplify_yield_backbone(cnf):
     truths, falses = compute_core_deads(cnf)
-
-    if truths is None and falses is None:
-        return
-
-    truths = truths if truths else set()
-    falses = falses if falses else set()
 
     clauses = []
 

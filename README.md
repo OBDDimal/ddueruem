@@ -23,16 +23,34 @@ Furthermore, _ddueruem_ exposes a unified API for these categories (and also Mod
 
 ### BDD Compilation (`plugins/bdd`)
 
+* [BuDDy](https://github.com/obddimal/BuDDy)
 * [CUDD 3.0.0](https://github.com/davidkebo/cudd)
 * [CNF2OBDD](https://www.disc.lab.uec.ac.jp/toda/code/cnf2obdd.html)
-* [OxiDD](https://github.com/oxidd/oxidd)
+* [Logic2BDD](https://github.com/davidfa71/Extending-Logic)
+* [OxiDD](https://github.com/oxidd/oxidd) (CLI and Python bindings)
+
+### Static Variable Ordering (`plugins/svo`)
+
+Heuristics for computing BDD variable orders:
+
+* Force, DetForce and ForceXG (Force on alternative groups / xors)
+* Mince and ReMince (via [DiMagic](https://zenodo.org/records/15583680), see [Frameworks](#frameworks))
+* Pre-CL-Size and Pre-CL-MinSpan (Mendonça et al., GPCE 2008, via [uvllang](https://pypi.org/project/uvllang/))
+* Random and Rank
 
 ### d-DNNF Compilation
 
 * [d4](https://github.com/SoftVarE-Group/d4v2)
 
-### Uniform Sampling (`plugins/usample`)
+### Model Counting (`plugins/counting`)
 
+* ddnnife (see [Frameworks](#frameworks))
+* [FastFMC](https://github.com/ShuangyuLyu/FastFMC) (`ddnnife` fork with faster counting)
+* [Spur](https://github.com/ZaydH/spur)
+
+### Uniform Sampling (`plugins/usampling`)
+
+* [3dsampler](https://github.com/OBDDimal/3dsampler)
 * [BDDSampler](https://github.com/davidfa71/BDDSampler)
 * [CMSGen](https://github.com/meelgroup/cmsgen)
 * [DivKC](https://github.com/serval-uni-lu/divkc)
@@ -44,32 +62,38 @@ Furthermore, _ddueruem_ exposes a unified API for these categories (and also Mod
 * [Spur](https://github.com/ZaydH/spur)
 * [Unigen](https://github.com/meelgroup/unigen)
 
-### Model Counting (`plugins/counting`)
-
-* ddnnife (see [Frameworks](#frameworks))
-* [FastFMC](https://github.com/ShuangyuLyu/FastFMC) (`ddnnife` fork with faster counting)
-* [Spur](https://github.com/ZaydH/spur)
-
-### T-Wise Sampling (`plugin/tsample`)
+### T-Wise Sampling (`plugins/tsampling`)
 
 * ddnnife (see [Frameworks](#frameworks))
 * YASA (FeatJAR, see [Frameworks](#frameworks))
 
-### Preprocessing (`plugin/preprocessing`)
+### Preprocessing (`plugins/preprocessing`)
+
+External tools:
 
 * [Arjun](https://github.com/meelgroup/arjun)
+* [cnf2xnf](https://github.com/arminbiere/cnf2xnf) (xor recovery)
 * [PMC](https://www.cril.univ-artois.fr/kc/pmc.html)
 
-### Frameworks
-See  `plugin/frameworks`:
+Built-in CNF simplifications (`--pre`): atomic sets (`atomic`, `atomicl`), backbone (`bb`), alternative groups (`alt`), xors (`xor`) and PMC (`pmc`).
 
+### Frameworks
+See  `plugins/frameworks`:
+
+* [d4](https://github.com/SoftVarE-Group/d4v2)
 * [ddnnife](https://github.com/SoftVarE-Group/d-dnnf-reasoner)
+* [DiMagic](https://zenodo.org/records/15583680) (with [KaHyPar](https://github.com/kahypar/kahypar))
+* [DivKC](https://github.com/serval-uni-lu/divkc)
 * [FeatJAR](https://github.com/FeatureIDE/FeatJAR)
 
 ### Misc
-See  `plugin/misc`:
+See  `plugins/misc`:
 
+* [FlowCutter](https://github.com/kit-algo/flow-cutter-pace17)
+* [mech-uvl](https://github.com/mech-uvl/mech-uvl) (UVL well-formedness and type checker)
 * [uvl2dimacs](https://github.com/rheradio/uvl2dimacs)
+* uvllang (`uvl2cnf`, UVL to CNF)
+* [UVL Sentinel](https://github.com/diverso-lab/uvl-sentinel) (UVL syntax checker and fixer)
 
 ## Setup
 
@@ -113,6 +137,11 @@ Please cite our [work from SPLC'22](https://dl.acm.org/doi/abs/10.1145/3503229.3
 ```
 
 # Changelog
+
+### v0.9.2
+* Added support fort mech-uvl, uvl-sentinel, uvllang, FastFMC
+* spur is installed from fork with fixes
+* Improved BDD API and CLI
 
 ### v0.9.1
 * Enhanced CLI
