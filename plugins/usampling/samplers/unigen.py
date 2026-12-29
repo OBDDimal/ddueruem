@@ -31,7 +31,7 @@ class Unigen(USampler, Installable, Executable):
     def plain(cls, args):
 
         exe_path = path.join(CONFIG.TOOLS_DIR, STUB, STUB)
-        via_subprocess(f"{exe_path} {args}", debug=True, rc=None)
+        return via_subprocess(f"{exe_path} {args}", debug=True, rc=None)
 
     @classmethod
     def _sample_uniform(cls, file_in, file_out, size=1024, seed=None, **kwargs):

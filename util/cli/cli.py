@@ -16,14 +16,12 @@ _debug = True
 def set_silent(*args):
     global _silent
 
-    print("Called set_silent")
     _silent = True
 
 
 def set_debug(*args):
     global _debug
 
-    print("Called set_debug")
     _debug = True
 
 
@@ -139,3 +137,15 @@ class CLI:
 
 
 _cli = CLI()
+
+
+def quiet_excludes_verbose(quiet, verbose):
+    """climplicit check for commands with --quiet and --verbose"""
+
+    return not (quiet and verbose), "--quiet and --verbose are mutually exclusive"
+
+
+def quiet_excludes_progress(quiet, progress):
+    """climplicit check for commands with --quiet and --progress"""
+
+    return not (quiet and progress), "--quiet and --progress are mutually exclusive"

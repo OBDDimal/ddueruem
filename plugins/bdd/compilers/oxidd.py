@@ -78,8 +78,12 @@ class OxiDD(BDD_Compiler, Installable, Executable):
         descs={
             "balanced": "Process orders balanced",
             "complement_edges": "Build and export with complement edges",
+            "timeout_dimagic": "Timeout in s for Dimagic, only used with --best",
+            "timeout_oxidd": "Timeout in s for the OxiDD run itself",
+            "threads": "Threads for Dimagic, only used with --best",
         },
         ignores=["file_in", "file_out"],
+        hides=["soft"],  # not supported, accepted so that compile() can warn
     )
     def _compile(
         cls,
@@ -104,6 +108,9 @@ class OxiDD(BDD_Compiler, Installable, Executable):
         cmd = f'{exe_path} {file_in}{f" -e {file_out} --dddmp-ascii" if file_out else ""} -t {"bcdd" if complement_edges else "bdd"} --gate-build-scheme {gbs} --threads 1 -p --read-var-order --durations-as-secs'
 
         call = via_subprocess(cmd, timeout=timeout_oxidd)
+
+        if call.timed_out:
+            raise TimeoutError(f"OxiDD timed out after {timeout_oxidd}s")
 
         return call
 

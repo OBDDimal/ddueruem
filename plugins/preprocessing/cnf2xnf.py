@@ -30,7 +30,7 @@ class cnf2xnf(Installable, Executable):
     def plain(cls, args):
 
         path_exe = path.join(CONFIG.TOOLS_DIR, STUB, STUB)
-        via_subprocess(f"{path_exe} {args}", debug=True, rc=None)
+        return via_subprocess(f"{path_exe} {args}", debug=True, rc=None)
 
     @classmethod
     def identify_xors(cls, cnf):

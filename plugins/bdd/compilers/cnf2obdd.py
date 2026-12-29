@@ -24,7 +24,7 @@ class CNF2OBDD(BDD_Compiler, Installable):
 
         >_NOTE_: CNF2OBDD cannot export BDDs and ignores variable order.""",
         ignores=["file_in"],
-        hides=["file_out", "best", "svo"],
+        hides=["file_out", "best", "svo", "soft"],
     )
     def _compile(cls, file_in, file_out=None, soft=False, **kwargs):
 

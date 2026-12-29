@@ -105,6 +105,8 @@ class BuDDy(BDD, Installable):
         },
         values={"dvo": lambda: BuDDy.available_dvo_heuristics()},
         ignores=["file_in", "file_out", "order"],
+        checks=[cli.quiet_excludes_progress],
+        hides=["soft"],  # not supported, accepted so that compile() can warn
     )
     def _compile(
         cls,

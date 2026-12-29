@@ -34,7 +34,7 @@ class CMSGen(USampler, Installable, Executable):
     def plain(cls, args):
 
         exe_path = path.join(CONFIG.TOOLS_DIR, STUB, STUB)
-        via_subprocess(f"{exe_path} {args}", rc=None, debug=True)
+        return via_subprocess(f"{exe_path} {args}", rc=None, debug=True)
 
     @classmethod
     def _sample_uniform(cls, file_in, file_out, size=1024, seed=None, **kwargs):

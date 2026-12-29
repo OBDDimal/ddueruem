@@ -20,7 +20,7 @@ class D4(Installable, Executable):
         exe = path.join(CONFIG.TOOLS_DIR, STUB, "d4")
         lib = path.abspath(path.join(CONFIG.CACHE_DIR, "d4", "lib"))
 
-        via_subprocess(
+        return via_subprocess(
             f"{exe} {args}",
             env=dict(LD_LIBRARY_PATH=lib),
             debug = True,

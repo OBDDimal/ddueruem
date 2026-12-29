@@ -95,6 +95,7 @@ class Executable:
     @classmethod
     @abstractmethod
     def plain(cls, args):
+        """Runs the tool with args, a shell-quoted string, and returns its Call"""
         raise NotImplementedError()
 
 

@@ -36,7 +36,7 @@ class UVLSENTINEL(Installable, Executable):
         exe_dir = path.join(CONFIG.CACHE_DIR, STUB)
         venv_path = path.join(exe_dir, ".venv", "bin", "python")
 
-        via_subprocess(f"{venv_path} {args}", cwd=exe_dir, debug=True, rc=None)
+        return via_subprocess(f"{venv_path} {args}", cwd=exe_dir, debug=True, rc=None)
 
     @classmethod
     def run(cls, file_in, fix=False, file_fix=None):

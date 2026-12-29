@@ -101,6 +101,7 @@ class CUDD(BDD, Installable):
         },
         values={"dvo": lambda: CUDD.available_dvo_heuristics()},
         ignores=["file_in", "file_out", "order"],
+        checks=[cli.quiet_excludes_progress],
     )
     def _compile(
         cls,

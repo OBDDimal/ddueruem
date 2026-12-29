@@ -20,7 +20,7 @@ class FLOWCUTTER(Installable, Executable):
     @classmethod
     def plain(cls, args):
 
-        via_subprocess(
+        return via_subprocess(
             f"{EXE_PATH} {args}",
             debug = True,
             rc = None

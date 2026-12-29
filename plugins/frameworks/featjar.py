@@ -26,7 +26,7 @@ class FeatJar(Installable, Executable):
     def plain(cls, args):
 
         cmd = f"java -jar {EXE_PATH} {args}"
-        via_subprocess(cmd, rc=None, debug=True)
+        return via_subprocess(cmd, rc=None, debug=True)
 
     @classmethod
     @ensure_CNF2File

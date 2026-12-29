@@ -40,7 +40,7 @@ class KUS(USampler, Installable, Executable):
         exe_path = path.join(exe_dir, EXE_NAME)
         venv_path = path.join(exe_dir, ".venv", "bin", "python")
 
-        via_subprocess(f"{venv_path} {exe_path} {args}", debug=True, rc=None)
+        return via_subprocess(f"{venv_path} {exe_path} {args}", debug=True, rc=None)
 
     @classmethod
     def _sample_uniform(cls, file_in, file_out, size=1024, seed=None, **kwargs):

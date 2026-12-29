@@ -4,17 +4,23 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ddueruem"
-version = "0.9.1"
+version = "0.10.0"
 description = "Wraps feature-model analysis tools into a unified framework and cli."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-  "climplicit",
+  "climplicit>=0.2.0",
   "cloudpickle",
   "python-sat",
   "rich",
   "termcolor",
   "uvllang"
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest",
+  "pytest-depends"
 ]
 
 [tool.hatch.build]
@@ -37,7 +43,6 @@ packages = [
 
 [tool.hatch.build.targets.wheel.force-include]
 "config.py" = "config.py"
-
 
 [project.scripts]
 bdd = "bdd.compilers.compiler:BDD_Compiler.main"

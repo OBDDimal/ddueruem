@@ -45,9 +45,15 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
     @command(
         desc="CLI tool to build BDDs with Logic2BDD",
         values={"dvo": lambda: list(dvo2name.keys())},
+        pseudos={"use_xor": "no-xor"},
+        descs={
+            "use_xor": "Do not let splot2model encode XOR groups",
+            "dvo": "Strategy for Dynamic Variable Ordering",
+        },
         ignores=["file_in", "file_out", "order"],
+        hides=["soft"],  # not supported, accepted so that compile() can warn
     )
-    def _compile(cls, file_in, file_out = None, order = None, use_xor = True, dvo = "win3c", complement_edges = False, **kwargs):
+    def _compile(cls, file_in, file_out = None, order = None, use_xor = True, dvo = "win3c", soft = False, **kwargs):
 
         if dvo != "off":
             dvo = f"-reorder-method {dvo2name.get(dvo.lower())}"
@@ -128,7 +134,7 @@ class Logic2BDD(BDD_Compiler, Installable, Executable):
         logic2bdd = path.join(CONFIG.TOOLS_DIR, "logic2bdd", "Logic2BDD")
         lib = path.join(CONFIG.TOOLS_DIR, "logic2bdd", "libcudd-3.0.0.so.0")
 
-        via_subprocess(f'{logic2bdd} {args}', env=dict(LD_LIBRARY_PATH=path.dirname(lib)), rc = None, debug = True)
+        return via_subprocess(f'{logic2bdd} {args}', env=dict(LD_LIBRARY_PATH=path.dirname(lib)), rc = None, debug = True)
 
     # -----------------------------------------------------------------------------
     # Installation

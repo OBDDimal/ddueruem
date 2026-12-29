@@ -9,7 +9,7 @@ class UVLLANG(Executable):
     @classmethod
     def plain(cls, args):
 
-        via_subprocess(
+        return via_subprocess(
             f"uvl2cnf {args}",
             debug = True,
             rc = None

@@ -6,6 +6,9 @@ To install tool:
 To run tool:
 > ddueruem run tool --help"""
 
+import shlex
+import sys
+
 import frameworks
 import preprocessing
 import misc
@@ -37,16 +40,17 @@ class DDUERUEM:
         if tool := stub2plugin.get(stub.strip().lower()):
             return tool
         else:
-            cli.warn("Tool", formatting.h(stub), "is not available in ddueruem.")
+            cli.warn("Tool", formatting.h(stub), "is not available in ddueruem.", error=True)
 
     @classmethod
-    @command()
+    @command(descs={"stub": "Tool to install"})
     def install(cls, stub):
+        """Install a tool and its dependencies"""
 
         tool = cls._find_tool(stub)
 
         if tool is None:
-            return
+            sys.exit(1)
 
         if tool.check():
             cli.say(
@@ -64,23 +68,33 @@ class DDUERUEM:
                 )
             else:
                 cli.error(
-                    f"Installation for {formatting.h(stub)} failed!"
+                    f"Installation for {formatting.h(stub)} failed!", error=True
                 )
+                sys.exit(1)
 
 
     @classmethod
-    @command(hides = ["help"])
+    @command(
+        verbatim=True,
+        descs={"stub": "Tool to run", "args": "Passed to the tool unchanged"},
+    )
     def run(cls, stub, *args):
+        """Run a tool's own command line interface"""
 
         tool = cls._find_tool(stub)
 
-        if tool and issubclass(tool, Executable):
+        if tool is None:
+            sys.exit(1)
 
-            if not tool.check():
-                cli.warn(formatting.h(stub), "is not installed.")
-                return
+        if not issubclass(tool, Executable):
+            cli.say(formatting.h(stub), "does not have a CLI.", error=True)
+            sys.exit(1)
 
-            args = " ".join(args)
-            tool.plain(args)
-        else:
-            cli.say(formatting.h(stub), "does not have a CLI.")
+        if not tool.check():
+            cli.warn(formatting.h(stub), "is not installed.", error=True)
+            sys.exit(1)
+
+        code = tool.plain(shlex.join(args)).returncode
+
+        # killed by a signal: report it the way a shell does
+        sys.exit(code if code >= 0 else 128 - code)

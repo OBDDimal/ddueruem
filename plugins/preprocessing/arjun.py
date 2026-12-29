@@ -27,7 +27,7 @@ class Arjun(Installable, Executable):
     @classmethod
     def plain(cls, args):
         path_exe = path.join(CONFIG.TOOLS_DIR, STUB, STUB)
-        via_subprocess(f"{path_exe} {args}", rc = None, debug = True)
+        return via_subprocess(f"{path_exe} {args}", rc = None, debug = True)
 
     @classmethod
     @ensure_CNF2File

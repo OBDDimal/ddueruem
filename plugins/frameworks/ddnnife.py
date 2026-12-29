@@ -25,7 +25,7 @@ class DDNNIFE(Installable, Executable):
 
     @classmethod
     def plain(cls, args):
-        cls.run_ddnnife(cmd=args, rc=None, debug=True)
+        return cls.run_ddnnife(cmd=args, rc=None, debug=True)
 
     @classmethod
     def run_ddnnife(
@@ -98,7 +98,6 @@ class DDNNIFE(Installable, Executable):
         # Workaround for https://github.com/SoftVarE-Group/d-dnnf-reasoner/issues/87
 
         cnf = CNF(from_file=file_in)
-        print(cnf.nv)
         return cls.run_ddnnife(
             file_in, file_out, cmd=f"--total-features {cnf.nv} t-wise -t {t}", **kwargs
         )

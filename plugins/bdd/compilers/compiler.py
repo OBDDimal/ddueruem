@@ -18,51 +18,6 @@ from util.runner import with_timeout
 import random
 
 
-def _validate_pre(value):
-    steps = value.replace(",", " ").split()
-    bad = [step for step in steps if step not in preprocessing.PRE_ALIASES]
-
-    if bad:
-        return False, (
-            f"unknown --pre step(s): {', '.join(bad)}; "
-            f"choose from: {', '.join(preprocessing.PRE_ALIASES)}"
-        )
-
-    try:
-        preprocessing.check_pre_steps(steps)
-    except ValueError as e:
-        return False, str(e)
-
-    return True, None
-
-
-def _collapse_bare_tokens(argv, flag):
-    """climplicit has no nargs="+" for optional flags, so `--pre bb atomic pmc`
-    would otherwise parse as --pre=bb followed by two stray positionals. Comma-
-    join any bare (non "-"-prefixed) tokens following *flag* into one token before
-    climplicit ever sees argv, so both `--pre bb atomic pmc` and `--pre
-    bb,atomic,pmc` work identically."""
-
-    argv = list(argv)
-    result = []
-    i = 0
-
-    while i < len(argv):
-        arg = argv[i]
-        result.append(arg)
-        i += 1
-
-        if arg == flag:
-            values = []
-            while i < len(argv) and not argv[i].startswith("-"):
-                values.append(argv[i])
-                i += 1
-            if values:
-                result.append(",".join(values))
-
-    return result
-
-
 @tool("bdd", desc="CLI tool to build BDDs")
 class BDD_Compiler(ABC, Extendable):
 
@@ -79,10 +34,14 @@ class BDD_Compiler(ABC, Extendable):
         values={
             "compiler": lambda: BDD_Compiler.get_plugin_stubs(),
             "svo": lambda: SVO.get_plugin_stubs(),
+            "pre": list(preprocessing.PRE_ALIASES),
         },
-        validators={"pre": _validate_pre},
-        metavars={"pre": " | ".join(preprocessing.PRE_ALIASES)},
+        checks=[
+            lambda pre: preprocessing.check_pre_steps(pre or []),
+            cli.quiet_excludes_verbose,
+        ],
         descs={
+            "compiler": "BDD compiler to use",
             "file_in": "Path to input CNF in DIMACS format",
             "file_out": "Path for exporting the BDD to",
             "best": "Use compiler-specific pre, svo and build configuration",
@@ -101,7 +60,7 @@ class BDD_Compiler(ABC, Extendable):
         file_in,
         file_out=None,
         best=False,
-        pre: str = None,
+        pre: list[str] = None,
         svo=None,
         timeout: int = None,
         seed: int = None,
@@ -109,15 +68,11 @@ class BDD_Compiler(ABC, Extendable):
         verbose=False,
         **kwargs,
     ):
+        if quiet:
+            cli.set_silent()
+
         if seed is not None:
             CONFIG.set_seed(seed)
-
-        if quiet and verbose:
-            cli.warn(
-                f'Both {formatting.h("quiet")} and {formatting.h("verbose")} have been specified. Aborting.',
-                error=True,
-            )
-            return
 
         if best and (pre or svo):
             cli.say(
@@ -130,7 +85,7 @@ class BDD_Compiler(ABC, Extendable):
             file_in,
             file_out=file_out,
             best=best,
-            pre=pre.replace(",", " ").split() if pre else None,
+            pre=pre,
             svo=svo,
             timeout=timeout,
             **kwargs,
@@ -138,7 +93,8 @@ class BDD_Compiler(ABC, Extendable):
 
         result.add_meta("compiler", compiler)
 
-        result.render()
+        result.render(verbose)
+        result.exit_on_failure()
 
     @classmethod
     @ensure_CNF2File
@@ -255,6 +211,7 @@ class BDD_Compiler(ABC, Extendable):
                     formatting.h("--timeout"),
                     "was not specified.",
                 )
+                soft = False
         elif soft and not cls.supports_soft_timeout():
             cli.warn(
                 formatting.h("--soft"),
@@ -262,6 +219,7 @@ class BDD_Compiler(ABC, Extendable):
                 formatting.h(cls.__name__),
                 "lacks support.",
             )
+            soft = False
 
         if balanced and not cls.supports_balanced_construction():
             cli.warn(
@@ -367,19 +325,3 @@ class BDD_Compiler(ABC, Extendable):
     @classmethod
     def supports_balanced_construction(cls):
         return False
-
-
-_climplicit_main = BDD_Compiler.main.__func__
-
-
-@classmethod
-def _main_with_pre_collapse(cls, argv=None):
-    import sys
-
-    argv = list(sys.argv[1:] if argv is None else argv)
-    argv = _collapse_bare_tokens(argv, "--pre")
-
-    return _climplicit_main(cls, argv)
-
-
-BDD_Compiler.main = _main_with_pre_collapse

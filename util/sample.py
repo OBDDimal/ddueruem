@@ -11,6 +11,7 @@ from .result import ResultIterable
 
 
 class SampleResult(ResultIterable):
+    action = "Sampling"
 
     @property
     def sample(self):
@@ -31,7 +32,7 @@ class SampleResult(ResultIterable):
     def __repr__(self):
         return f"|{str(self)}|"
 
-    def render(self):
+    def render(self, verbose=False):
 
         file_out = self.meta.get("file_out")
         out = f"-> {formatting.h(file_out)}" if file_out else ""
@@ -45,7 +46,7 @@ class SampleResult(ResultIterable):
                 out,
             )
         else:
-            print(self.meta)
+            self.render_failure(verbose)
 
 
 def store_sample(

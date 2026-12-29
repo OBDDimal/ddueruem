@@ -1,5 +1,10 @@
+import sys
+import traceback
+
 from util.cli import cli, formatting
 
+# exit code for a timeout, as used by timeout(1)
+EXIT_TIMEOUT = 124
 
 
 def describe_error(error):
@@ -12,7 +17,18 @@ def describe_error(error):
     return error
 
 
+def error_line(error):
+    """The last line of an error, which is where tools say what went wrong"""
+
+    lines = str(describe_error(error) or "").strip().splitlines()
+
+    return lines[-1] if lines else "unknown error"
+
+
 class Result:
+    # what failed, for the message of an unsuccessful result
+    action = "Operation"
+
     def __init__(self, result=None, **kwargs):
         self._result = result
 
@@ -110,10 +126,35 @@ class Result:
                 f'Emtpy Result (error: {describe_error(meta.get("error", ""))}) ({meta.get("file_in")})'
             )
 
-    def render(self):
+    def render(self, verbose=False):
 
         if self.success:
             cli.say(formatting.check(), self.time_split)
+        else:
+            self.render_failure(verbose)
+
+    def render_failure(self, verbose=False):
+        """One line on stderr, the traceback too if verbose"""
+
+        subject = ", ".join(
+            str(self.meta[key]) for key in ("file_in", "compiler") if key in self.meta
+        )
+
+        if self.timeouted:
+            cli.error(f"{self.action} timed out ({subject})", error=True)
+            return
+
+        error = self.meta.get("error")
+        cli.error(f"{self.action} failed ({subject}): {error_line(error)}", error=True)
+
+        if verbose and isinstance(error, BaseException):
+            traceback.print_exception(error)
+
+    def exit_on_failure(self):
+        """For commands: exit with 1 after a failure, 124 after a timeout"""
+
+        if not self.success:
+            sys.exit(EXIT_TIMEOUT if self.timeouted else 1)
 
 
 class ResultIterable(Result):
@@ -138,8 +179,9 @@ class ResultIterable(Result):
 
 
 class BDDResult(Result):
+    action = "Compilation"
 
-    def render(self):
+    def render(self, verbose=False):
 
         if self.success:
             if self.meta.get("interrupted"):
@@ -152,9 +194,5 @@ class BDDResult(Result):
                 formatting.timeout() if self.meta.get("interrupted") else formatting.check(),
                 f'{self.time_split}, Size: {self.meta.get("size", 0):,} nodes',
             )
-        elif self.timeouted:
-            cli.say(
-                f'Compilation {formatting.warn("timed out")} ({formatting.h(self.meta.get("file_in"))}, {formatting.h(self.meta.get("compiler"))})'
-            )
         else:
-            cli.warn(describe_error(self.meta.get("error")))
+            self.render_failure(verbose)

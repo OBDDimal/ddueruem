@@ -50,7 +50,7 @@ class BDDSampler(USampler, Installable, Executable):
 
     @classmethod
     def plain(cls, args):
-        via_subprocess(
+        return via_subprocess(
             f"{EXE_PATH} {args}",
             env=dict(LD_LIBRARY_PATH=LIB_PATH),
             rc=None,

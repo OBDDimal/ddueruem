@@ -1,6 +1,5 @@
 """Abstract wrapper class for uniform samplers"""
 
-import traceback
 from abc import ABC, abstractmethod
 from os import path
 from tempfile import NamedTemporaryFile
@@ -9,7 +8,6 @@ from climplicit import command, tool
 from formats import CNF
 
 from util.cli import cli, formatting
-from util.exceptions import UnexpectedStatuscodeException
 from util.plugins import Extendable
 from util.runner import with_timeout
 from util.sample import (
@@ -28,7 +26,9 @@ class USampler(ABC, Extendable):
     @command(
         shorts={"file_out": "o", "verbose": "v", "quiet": "q"},
         pseudos={"file_out": "out"},
+        desc="Sample uniformly random configurations",
         descs={
+            "sampler": "Sampler to use",
             "file_in": "Path to input CNF in DIMACS format",
             "file_out": "Path for exporting the sample to",
             "size": "Target size of the sample",
@@ -38,6 +38,7 @@ class USampler(ABC, Extendable):
             "verbose": "Prints result to the command line",
         },
         values={"sampler": lambda: USampler.get_plugin_stubs()},
+        checks=[cli.quiet_excludes_verbose],
     )
     def sample_with(
         cls,
@@ -51,19 +52,14 @@ class USampler(ABC, Extendable):
         verbose=False,
         **kwargs,
     ):
-        if quiet and verbose:
-            cli.say(
-                formatting.warn(
-                    f'Both {formatting.h("quiet")} and {formatting.h("verbose")} have been specified. Aborting.'
-                ),
-                error=True,
-            )
-            return
+        if quiet:
+            cli.set_silent()
 
         result = cls.get_plugin(sampler).sample(
             file_in, file_out=file_out, size=size, timeout=timeout, raw=raw, **kwargs
         )
-        result.render()
+        result.render(verbose)
+        result.exit_on_failure()
 
         if verbose:
             cnf = CNF(from_file=file_in)
@@ -138,13 +134,13 @@ class USampler(ABC, Extendable):
         except TimeoutError:
             meta = dict(success=False, timeout=True, file_in=file_in, file_out=file_out)
 
-        except Exception, UnexpectedStatuscodeException:
+        except Exception as e:
             meta = dict(
                 success=False,
                 timeout=False,
                 file_in=file_in,
                 file_out=file_out,
-                error=traceback.format_exc(),
+                error=e,
             )
 
         finally:

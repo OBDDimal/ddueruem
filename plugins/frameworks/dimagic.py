@@ -59,7 +59,7 @@ class Dimagic(Installable, Executable):
     @classmethod
     def plain(cls, args):
         exe_path = path.abspath(path.join(CONFIG.TOOLS_DIR, STUB))
-        via_subprocess(
+        return via_subprocess(
             f"{path.join(exe_path, STUB)} {args}",
             env={"LD_LIBRARY_PATH": exe_path, "PATH": exe_path},
             debug=True,

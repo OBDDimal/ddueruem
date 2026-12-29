@@ -19,7 +19,9 @@ class TSampler(ABC, Extendable):
     @command(
         shorts={"file_out": "o", "verbose": "v", "quiet": "q"},
         pseudos={"file_out": "out"},
+        desc="Compute a t-wise covering sample",
         descs={
+            "sampler": "Sampler to use",
             "file_in": "Path to input CNF in DIMACS format",
             "file_out": "Path for exporting the sample to",
             "t": 'Putting the "t" in t-wise...',
@@ -29,6 +31,7 @@ class TSampler(ABC, Extendable):
             "verbose": "Prints result to the command line",
         },
         values={"sampler": lambda: TSampler.get_plugin_stubs()},
+        checks=[cli.quiet_excludes_verbose],
     )
     def sample_with(
         cls,
@@ -42,19 +45,14 @@ class TSampler(ABC, Extendable):
         verbose=False,
         **kwargs,
     ):
-        if quiet and verbose:
-            cli.say(
-                formatting.warn(
-                    f'Both {formatting.h("quiet")} and {formatting.h("verbose")} have been specified. Aborting.'
-                ),
-                error=True,
-            )
-            return
+        if quiet:
+            cli.set_silent()
 
         result = cls.get_plugin(sampler).sample(
             file_in, file_out=file_out, t=t, timeout=timeout, raw=raw, **kwargs
         )
-        result.render()
+        result.render(verbose)
+        result.exit_on_failure()
 
         if verbose:
             cnf = CNF(from_file=file_in)
@@ -115,7 +113,7 @@ class TSampler(ABC, Extendable):
 
                 sample = load_sample(file_store, expand=False)
 
-        except subprocess.TimeoutExpired:
+        except (TimeoutError, subprocess.TimeoutExpired):
             meta = dict(success=False, timeout=True, file_in=file_in)
 
         except (Exception, UnexpectedStatuscodeException) as ex:
