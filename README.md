@@ -69,6 +69,9 @@ See  `plugin/misc`:
 
 ### Requirements
 * Python 3.14+
+* `make` and `g++` to build CUDD from source
+
+Fedora for example: `sudo dnf install python3 make gcc-c++`
 
 ### Installation
 #### From PyPi (https://pypi.org/project/ddueruem/):
