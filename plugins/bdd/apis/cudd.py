@@ -806,7 +806,7 @@ class CUDD(BDD, Installable):
                 ArchiveDependency(
                     target="cudd",
                     archive="cudd-3.0.0.tar.gz",
-                    url="https://github.com/davidkebo/cudd/raw/main/cudd_versions/cudd-3.0.0.tar.gz",
+                    url="https://github.com/davidkebo/cudd/releases/download/v3.0.0/cudd-3.0.0.tar.gz",
                     md5="4fdafe4924b81648b908881c81fe6c30",
                 ),
             ],
